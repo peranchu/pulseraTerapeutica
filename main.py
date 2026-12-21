@@ -13,17 +13,14 @@ from core.cinematica import ProcesadorCinematico
 from core.motor_midi import GestorMIDI
 from models.telemetria import DatosPulsera
 from config import ESCALA_ACCEL_DEFECTO, ESCALA_GYRO_DEFECTO, NOMBRE_DISPOSITIVO
+from ui.theme import BG_APP, BG_CARD, BORDER_SUBTLE
 from ui.cabecera_global import CabeceraGlobal
 from ui.monitor_view import VistaCalibracion
+from ui.actividades_view import VistaActividades
 
-BG_APP        = "#0D1117"
-BG_CARD       = "#161B22"
-BORDER_SUBTLE = "#30363D"
-ACCENT_CYAN   = "#38BDF8"
-ACCENT_GREEN  = "#34D399"
-ACCENT_RED    = "#F87171"
 
 def main(page: ft.Page):
+    """Inicializa la ventana, los gestores de hardware y las vistas de la aplicación."""
     page.title = "Pulsera Musicoterapia"
     page.theme_mode = ft.ThemeMode.DARK
     page.bgcolor = BG_APP
@@ -54,6 +51,7 @@ def main(page: ft.Page):
     def on_estado_ble(conectado: bool, msg: str):
         cabecera.actualizar_estado_ble(conectado)
         vista_calibracion.set_conectado(conectado)
+        vista_actividades.set_conectado(conectado)
         btn_conn.content = "Desconectar" if conectado else "Conectar"
         page.update()
 
@@ -63,6 +61,8 @@ def main(page: ft.Page):
             cabecera.actualizar_bateria(d.porcentaje_bateria(), d.cargando)
             if vista_actual == "calibracion":
                 vista_calibracion.actualizar_cursor()
+            else:
+                vista_actividades.actualizar_cursor()
             page.update()
         except Exception as err:
             print(f"[ERROR TELEMETRÍA]: {err}")
@@ -80,7 +80,6 @@ def main(page: ft.Page):
                 pass
 
     atexit.register(limpieza_al_salir)
-
     def al_cambiar_perfil(nombre: str):
         vista_calibracion.sincronizar_desde_perfil(nombre)
 
@@ -88,40 +87,18 @@ def main(page: ft.Page):
         nonlocal vista_actual
         vista_actual = nueva_vista
         if nueva_vista == "calibracion":
+            page.run_task(vista_actividades.detener_todo)
             contenedor_cuerpo.content = vista_calibracion.construir()
         else:
-            contenedor_cuerpo.content = ft.Container(
-                padding=40,
-                border_radius=16,
-                bgcolor=BG_CARD,
-                border=ft.Border.all(1, BORDER_SUBTLE),
-                alignment=ft.Alignment.CENTER,
-                content=ft.Column(
-                    controls=(
-                        ft.Icon(ft.Icons.MUSIC_NOTE, size=48, color=ACCENT_CYAN),
-                        ft.Text(
-                            f"Actividades Musicales para: {cabecera.paciente_actual}",
-                            size=18,
-                            weight=ft.FontWeight.BOLD
-                        ),
-                        ft.Text(
-                            f"Salida MIDI activa: {midi.nombre_puerto} (Canal {midi.canal + 1})"
-                            if midi.conectado else "Configura tu puerto loopMIDI en la pestaña Calibración.",
-                            size=13,
-                            color=ACCENT_GREEN if midi.conectado else ACCENT_RED
-                        )
-                    ),
-                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                    spacing=10
-                )
-            )
+            contenedor_cuerpo.content = vista_actividades.construir()
         page.update()
 
     cabecera = CabeceraGlobal(page, cinematica, al_cambiar_perfil, al_cambiar_vista)
     vista_calibracion = VistaCalibracion(page, cinematica, cabecera, ble, midi)
+    vista_actividades = VistaActividades(page, cinematica, ble, midi)
 
     def on_teclado(e: ft.KeyboardEvent):
-        if e.key == " " and vista_actual == "calibracion":
+        if e.key == " ":
             cinematica.tarar_postura()
             page.update()
 
@@ -144,10 +121,11 @@ def main(page: ft.Page):
                     dd_ble.value = d.address
         btn_scan.disabled = False
         btn_conn.disabled = len(dispositivos) == 0
-        page.update()   
-   
+        page.update()
+
     async def conectar(e):
         if ble.conectado:
+            await vista_actividades.detener_todo()
             await ble.enviar_comando_control(cmd=0x00, efecto=0, bpm=0, r=0, g=0, b=0)
             await ble.desconectar()
         elif dd_ble.value:
@@ -174,7 +152,7 @@ def main(page: ft.Page):
         )
     )
     page.update()
-    
+
 
 if __name__ == "__main__":
     ft.run(main)

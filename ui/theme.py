@@ -9,6 +9,7 @@ DRV2605L y los LEDs direccionables WS2812B integrados en la pulsera ESP32-S3.
 # ---------------------------------------------------------------------------
 # PALETA DE COLORES CORPORATIVA (TEMA OSCURO CLÍNICO)
 # ---------------------------------------------------------------------------
+BG_APP        = "#0D1117"  # Fondo raíz de la ventana principal y texto oscuro sobre botones claros
 BG_CARD       = "#161B22"  # Fondo de contenedores principales / tarjetas
 BG_SUBCARD    = "#0D1117"  # Fondo de subtarjetas anidada y campos de entrada
 BORDER_SUBTLE = "#30363D"  # Bordes divisorios y estados inactivos
