@@ -1,273 +1,252 @@
 """
-Componente Visual del Radar Sonoro Adaptativo (ui/actividades/radar_sonoro/radar_canvas_ui.py).
+Lienzo Interactivo Multi-Objetivo del Radar Sonoro (ui/actividades/radar_sonoro/radar_canvas_ui.py).
 
-Dibuja el espacio interactivo 2D/1D donde el musicoterapeuta coloca el sonido oculto
-y donde se visualiza en tiempo real:
-- El rectángulo de movilidad accesible adaptado al rango calibrado del paciente.
-- Los anillos concéntricos de referencia espacial y ejes cartesianos.
-- El punto objetivo (`🎯`) ocultable al paciente y posicionable mediante clic directo.
-- El cursor de la muñeca del paciente y una barra de proximidad ("Frío -> Caliente").
+Dibuja la retícula espacial calibrada del paciente y renderiza dinámicamente todos los
+puntos sonoros sembrados en el espacio:
+- Muestra el halo exterior de audición (`radio_audicion`) donde empieza a sonar el audio y el
+  círculo interior de captura (`radio_captura`) ajustable en tiempo real con el slider.
+- Diferencia visualmente los nodos con sonido grabado (`ft.Icons.GRAPHIC_EQ`) frente a los
+  nodos de síntesis MIDI (`ft.Icons.MUSIC_NOTE`) y resalta el nodo seleccionado para moverlo.
 """
 
 import flet as ft
-from ui.actividades.radar_sonoro.radar_motor import MotorRadarSonoro
 from ui.theme import (
     BG_CARD, BG_SUBCARD, BORDER_SUBTLE,
-    ACCENT_CYAN, ACCENT_AMBER, ACCENT_GREEN, TEXT_MUTED
+    ACCENT_CYAN, ACCENT_GREEN, TEXT_MUTED
 )
 
-TAMANO_RADAR = 320.0
-RADIO_CURSOR = 11.0
-RADIO_DIANA = 16.0
 
 class PanelRadarSonoro:
-    """
-    Lienzo visual del radar espacial adaptativo y tarjetas de métricas de búsqueda.
+    """Componente visual encargado del radar espacial multi-objetivo y la telemetría en vivo."""
 
-    Attributes:
-        motor (MotorRadarSonoro): Instancia del motor espacial y de audio.
-        conectado (bool): Estado de conexión BLE para atenuar o iluminar controles.
-        mostrar_objetivo (bool): Si True, muestra el punto objetivo en pantalla; si False, lo oculta.
-        on_colocar_manual (callable | None): Callback invocado al hacer clic en el radar `(x_norm, y_norm)`.
-    """
+    SIZE_LIENZO = 380
 
-    def __init__(self, motor: MotorRadarSonoro, on_colocar_manual=None):
-        """
-        Inicializa los elementos gráficos del radar, barra de proximidad y KPIs.
-
-        Args:
-            motor (MotorRadarSonoro): Motor matemático y de audio de la actividad.
-            on_colocar_manual (callable | None): Función `fn(x_norm, y_norm)` al pulsar el radar.
-        """
+    def __init__(self, motor, on_colocar_manual):
+        """Inicializa los indicadores de telemetría, la retícula adaptada y la capa de nodos."""
         self.motor = motor
-        self.conectado = False
-        self.mostrar_objetivo = True
         self.on_colocar_manual = on_colocar_manual
+        self.mostrar_objetivo = True
+        self._conectado = False
 
         self.lbl_titulo = ft.Text(
-            "RADAR ESPACIAL ADAPTATIVO (CLIC PARA COLOCAR SONIDO)",
-            size=12, weight=ft.FontWeight.BOLD, color=TEXT_MUTED
+            "RADAR ESPACIAL MULTI-SONIDO", size=12, weight=ft.FontWeight.BOLD, color=TEXT_MUTED
         )
-
-        # Rectángulo que delimita el rango articular accesible calibrado del paciente
-        self.zona_accesible = ft.Container(
-            width=TAMANO_RADAR * 0.85,
-            height=TAMANO_RADAR * 0.85,
-            left=(TAMANO_RADAR * (1 - 0.85)) / 2,
-            top=(TAMANO_RADAR * (1 - 0.85)) / 2,
+        self.badge_encontrados = ft.Container(
+            padding=ft.Padding.symmetric(horizontal=10, vertical=4),
             border_radius=12,
-            bgcolor="#162232",
+            bgcolor=BG_SUBCARD,
+            border=ft.Border.all(1, BORDER_SUBTLE),
+            content=ft.Text("Descubiertos: 0 / 1", size=12, weight=ft.FontWeight.BOLD, color=ACCENT_GREEN),
+        )
+
+        self.zona_activa = ft.Container(
+            bgcolor="#162238",
             border=ft.Border.all(1.5, ACCENT_CYAN),
+            border_radius=12,
         )
 
-        # Marcador visual del objetivo sonoro oculto (configurable por el terapeuta)
-        self.marcador_objetivo = ft.Container(
-            width=RADIO_DIANA * 2,
-            height=RADIO_DIANA * 2,
-            border_radius=RADIO_DIANA,
-            bgcolor="#33FBBF24",
-            border=ft.Border.all(2, ACCENT_AMBER),
-            alignment=ft.Alignment.CENTER,
-            content=ft.Text("🎯", size=14),
-            visible=True,
-        )
+        self.capa_objetivos = ft.Stack(width=self.SIZE_LIENZO, height=self.SIZE_LIENZO)
 
-        # Cursor en tiempo real de la posición de la muñeca del paciente
-        self.cursor_paciente = ft.Container(
-            width=RADIO_CURSOR * 2,
-            height=RADIO_CURSOR * 2,
-            border_radius=RADIO_CURSOR,
+        self.aro_progreso = ft.Container(
+            width=44, height=44, border_radius=22,
+            border=ft.Border.all(3, ACCENT_GREEN),
+            opacity=0.0,
+        )
+        self.punto_cursor = ft.Container(
+            width=22, height=22, border_radius=11,
             bgcolor=ACCENT_CYAN,
-            border=ft.Border.all(2, "#FFFFFF"),
+            border=ft.Border.all(2.5, "#FFFFFF"),
+        )
+        self.grupo_cursor = ft.Stack(
+            width=44, height=44,
+            left=(self.SIZE_LIENZO / 2) - 22,
+            top=(self.SIZE_LIENZO / 2) - 22,
+            controls=[self.aro_progreso, ft.Container(left=11, top=11, content=self.punto_cursor)],
         )
 
+        self.txt_proximidad = ft.Text(
+            "Proximidad: -- %  |  Nodo cercano: --", size=14, weight=ft.FontWeight.BOLD, color="#F1F5F9"
+        )
         self.barra_proximidad = ft.ProgressBar(
-            value=0.0, height=10, border_radius=6, color=ACCENT_CYAN, bgcolor=BG_SUBCARD
+            value=0.0, color=ACCENT_CYAN, bgcolor=BG_SUBCARD, height=10, border_radius=5
         )
-        self.txt_estado_guia = ft.Text(
-            "Pulsa 'INICIAR BÚSQUEDA' y mueve la muñeca para localizar el sonido",
-            size=12, color=TEXT_MUTED
+        self.txt_rango_activo = ft.Text(
+            "Área adaptada: ±85% H  |  ±85% V", size=12, color=TEXT_MUTED
         )
-        self.txt_proximidad_pct = ft.Text(
-            "0 %", size=24, weight=ft.FontWeight.BOLD, color=TEXT_MUTED, font_family="Consolas"
-        )
-        self.txt_encontrados = ft.Text(
-            "0", size=24, weight=ft.FontWeight.BOLD, color=TEXT_MUTED, font_family="Consolas"
-        )
-        self.txt_reticula_info = ft.Text(
-            "Área activa: 85 % x 85 %", size=11, color=TEXT_MUTED
-        )
+
     def construir(self) -> ft.Container:
-        """
-        Ensambla el lienzo interactivo del radar (anillos, ejes, zona adaptativa, objetivo y cursor)
-        junto con la barra de cercanía y las tarjetas de KPIs.
-
-        Returns:
-            ft.Container: Tarjeta completa del panel derecho de la actividad.
-        """
-        centro = TAMANO_RADAR / 2
-
-        anillo_ext = ft.Container(
-            width=TAMANO_RADAR - 16, height=TAMANO_RADAR - 16, left=8, top=8,
-            border_radius=(TAMANO_RADAR - 16) / 2, border=ft.Border.all(1, BORDER_SUBTLE)
-        )
-        anillo_med = ft.Container(
-            width=TAMANO_RADAR * 0.55, height=TAMANO_RADAR * 0.55,
-            left=(TAMANO_RADAR * 0.45) / 2, top=(TAMANO_RADAR * 0.45) / 2,
-            border_radius=(TAMANO_RADAR * 0.55) / 2, border=ft.Border.all(1, BORDER_SUBTLE)
-        )
-        eje_h = ft.Container(width=TAMANO_RADAR, height=1, left=0, top=centro, bgcolor=BORDER_SUBTLE)
-        eje_v = ft.Container(width=1, height=TAMANO_RADAR, left=centro, top=0, bgcolor=BORDER_SUBTLE)
-
-        stack_radar = ft.Stack(
-            width=TAMANO_RADAR,
-            height=TAMANO_RADAR,
-            controls=[
-                self.zona_accesible,
-                anillo_ext,
-                anillo_med,
-                eje_h,
-                eje_v,
-                self.marcador_objetivo,
-                self.cursor_paciente,
-            ]
-        )
-
-        detector_clics = ft.GestureDetector(
+        """Ensambla la tarjeta del radar interactivo con retícula, nodos diferenciados y telemetría."""
+        mitad = self.SIZE_LIENZO / 2
+        lienzo = ft.GestureDetector(
+            on_tap_down=self._on_tap_lienzo,
             content=ft.Container(
-                width=TAMANO_RADAR, height=TAMANO_RADAR, border_radius=16,
-                bgcolor="#0D1117", border=ft.Border.all(1, BORDER_SUBTLE),
-                content=stack_radar
+                width=self.SIZE_LIENZO,
+                height=self.SIZE_LIENZO,
+                border_radius=16,
+                bgcolor="#0B1220",
+                border=ft.Border.all(1.5, BORDER_SUBTLE),
+                clip_behavior=ft.ClipBehavior.HARD_EDGE,
+                content=ft.Stack(
+                    controls=[
+                        self.zona_activa,
+                        ft.Container(left=mitad, top=0, width=1, height=self.SIZE_LIENZO, bgcolor=BORDER_SUBTLE),
+                        ft.Container(left=0, top=mitad, width=self.SIZE_LIENZO, height=1, bgcolor=BORDER_SUBTLE),
+                        self.capa_objetivos,
+                        self.grupo_cursor,
+                    ]
+                ),
             ),
-            on_tap_down=self._manejar_clic_radar,
         )
 
         self.refrescar_geometria_reticula()
-        self.actualizar_cursor_visual(0.0, 0.0, "#38BDF8")
 
         return ft.Container(
-            expand=1, padding=16, border_radius=16, bgcolor=BG_CARD, border=ft.Border.all(1, BORDER_SUBTLE),
+            expand=1,
+            padding=16,
+            border_radius=16,
+            bgcolor=BG_CARD,
+            border=ft.Border.all(1, BORDER_SUBTLE),
             content=ft.Column(
                 horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                 spacing=10,
                 controls=[
-                    self.lbl_titulo,
-                    detector_clics,
-                    self.txt_reticula_info,
-                    ft.Column(spacing=4, controls=[self.barra_proximidad, self.txt_estado_guia]),
                     ft.Row(
-                        spacing=8,
-                        controls=[
-                            ft.Container(
-                                expand=1, padding=10, border_radius=12, bgcolor=BG_SUBCARD,
-                                border=ft.Border.all(1, BORDER_SUBTLE),
-                                content=ft.Column(
-                                    horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=4,
-                                    controls=[ft.Text("PROXIMIDAD", size=10, color=TEXT_MUTED), self.txt_proximidad_pct]
-                                )
-                            ),
-                            ft.Container(
-                                expand=1, padding=10, border_radius=12, bgcolor=BG_SUBCARD,
-                                border=ft.Border.all(1, BORDER_SUBTLE),
-                                content=ft.Column(
-                                    horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=4,
-                                    controls=[ft.Text("ENCONTRADOS", size=10, color=TEXT_MUTED), self.txt_encontrados]
-                                )
-                            ),
-                        ]
-                    )
-                ]
-            )
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        controls=[self.lbl_titulo, self.badge_encontrados],
+                    ),
+                    lienzo,
+                    self.txt_proximidad,
+                    self.barra_proximidad,
+                    self.txt_rango_activo,
+                    ft.Text(
+                        "Clic en un nodo para seleccionarlo; clic en el radar para moverlo. "
+                        "Halo tenue = umbral inicio sonido.",
+                        size=11, color=TEXT_MUTED, text_align=ft.TextAlign.CENTER,
+                    ),
+                ],
+            ),
         )
 
-    def _manejar_clic_radar(self, e: ft.TapEvent):
-        """
-        Traduce un clic del terapeuta sobre el radar a coordenadas normalizadas `[-1.0, 1.0]`
-        y notifica al controlador para colocar allí el objetivo sonoro.
-        """
-        if not self.conectado or self.on_colocar_manual is None:
-            return
-        mitad = TAMANO_RADAR / 2.0
-        x_norm = max(-1.0, min(1.0, (e.local_position.x - mitad) / mitad))
-        y_norm = max(-1.0, min(1.0, (mitad - e.local_position.y) / mitad))
-        self.on_colocar_manual(x_norm, y_norm)
+    def set_conectado(self, estado: bool):
+        """Actualiza el color del título según el estado del enlace BLE."""
+        self._conectado = estado
+        self.lbl_titulo.color = ACCENT_CYAN if estado else TEXT_MUTED
 
     def refrescar_geometria_reticula(self):
         """
-        Actualiza el tamaño del rectángulo accesible del paciente y recoloca el icono
-        del objetivo (`🎯`) en pantalla según `motor.limite_x` y `motor.limite_y`.
+        Recalcula la zona accesible y redibuja cada objetivo con:
+        - Halo exterior tenue (`radio_audicion`): umbral donde el audio empieza a sonar.
+        - Círculo interior (`radio_captura`): zona de captura al 100 % de volumen.
+        - Borde blanco si el nodo está seleccionado para moverlo.
         """
-        ancho = max(28.0, TAMANO_RADAR * self.motor.limite_x)
-        alto = max(28.0, TAMANO_RADAR * self.motor.limite_y)
-        self.zona_accesible.width = ancho
-        self.zona_accesible.height = alto
-        self.zona_accesible.left = (TAMANO_RADAR - ancho) / 2.0
-        self.zona_accesible.top = (TAMANO_RADAR - alto) / 2.0
+        mitad = self.SIZE_LIENZO / 2
+        ancho_px = max(24.0, self.motor.limite_x * self.SIZE_LIENZO)
+        alto_px = max(24.0, self.motor.limite_y * self.SIZE_LIENZO)
 
-        mitad = TAMANO_RADAR / 2.0
-        px = mitad + (self.motor.objetivo_x * mitad) - RADIO_DIANA
-        py = mitad - (self.motor.objetivo_y * mitad) - RADIO_DIANA
-        self.marcador_objetivo.left = max(0.0, min(TAMANO_RADAR - RADIO_DIANA * 2, px))
-        self.marcador_objetivo.top = max(0.0, min(TAMANO_RADAR - RADIO_DIANA * 2, py))
-        self.marcador_objetivo.visible = self.mostrar_objetivo
+        self.zona_activa.left = mitad - (ancho_px / 2)
+        self.zona_activa.top = mitad - (alto_px / 2)
+        self.zona_activa.width = ancho_px
+        self.zona_activa.height = alto_px
 
-        self.txt_reticula_info.value = (
-            f"Retícula accesible paciente: H ±{int(self.motor.limite_x * 100)} %  |  "
-            f"V ±{int(self.motor.limite_y * 100)} %  ({self.motor.modo_espacio})"
+        total_nodos = len(self.motor.objetivos)
+        descubiertos = sum(1 for o in self.motor.objetivos if o.get("descubierto"))
+        self.badge_encontrados.content.value = f"Descubiertos: {descubiertos} / {total_nodos}"
+
+        self.txt_rango_activo.value = (
+            f"Área adaptada: ±{int(self.motor.limite_x * 100)}% H  |  "
+            f"±{int(self.motor.limite_y * 100)}% V  |  Nodos: {total_nodos} / {self.motor.MAX_OBJETIVOS}"
         )
 
-    def actualizar_cursor_visual(self, cursor_x: float, cursor_y: float, color_hex: str):
-        """
-        Desplaza el cursor de la muñeca en el radar y colorea el borde según cercanía.
+        controles_nodos = []
+        if self.mostrar_objetivo:
+            diam_diana = max(28.0, self.motor.radio_captura * self.SIZE_LIENZO)
+            diam_audicion = max(diam_diana + 16.0, self.motor.radio_audicion * self.SIZE_LIENZO)
 
-        Args:
-            cursor_x (float): Posición horizontal normalizada (`-1.0` a `1.0`).
-            cursor_y (float): Posición vertical normalizada (`-1.0` a `1.0`).
-            color_hex (str): Color guía actual (`#38BDF8` frío -> `#FBBF24` -> `#34D399` caliente).
-        """
-        mitad = TAMANO_RADAR / 2.0
-        cx = mitad + (max(-1.0, min(1.0, cursor_x)) * mitad) - RADIO_CURSOR
-        cy = mitad - (max(-1.0, min(1.0, cursor_y)) * mitad) - RADIO_CURSOR
-        self.cursor_paciente.left = max(0.0, min(TAMANO_RADAR - RADIO_CURSOR * 2, cx))
-        self.cursor_paciente.top = max(0.0, min(TAMANO_RADAR - RADIO_CURSOR * 2, cy))
-        self.cursor_paciente.bgcolor = color_hex
+            for obj in self.motor.objetivos:
+                ox_px = mitad + (obj["x"] * mitad)
+                oy_px = mitad - (obj["y"] * mitad)
+                es_audio_grabado = obj.get("sonido") is not None
+                ya_descubierto = bool(obj.get("descubierto"))
+                seleccionado = obj["id"] == self.motor.id_seleccionado
+                color_nodo = ACCENT_GREEN if ya_descubierto else obj["color"]
 
-    def actualizar_telemetria(self, eval_data: dict, cursor_x: float, cursor_y: float, progreso_captura: float):
-        """
-        Refresca barra de proximidad, porcentaje, color de guía y mensaje de estado en vivo.
+                icono_tipo = ft.Icons.GRAPHIC_EQ if es_audio_grabado else ft.Icons.MUSIC_NOTE
+                etiqueta_corta = obj["nombre"][:14] + ("…" if len(obj["nombre"]) > 14 else "")
 
-        Args:
-            eval_data (dict): Resultado devuelto por `motor.evaluar_proximidad()`.
-            cursor_x (float): Posición horizontal normalizada de la muñeca.
-            cursor_y (float): Posición vertical normalizada de la muñeca.
-            progreso_captura (float): Progreso (`0.0` a `1.0`) de permanencia dentro de la diana.
-        """
+                # 1. Halo exterior tenue que muestra dónde empieza a escucharse el sonido
+                halo_audicion = ft.Container(
+                    left=ox_px - (diam_audicion / 2),
+                    top=oy_px - (diam_audicion / 2),
+                    width=diam_audicion,
+                    height=diam_audicion,
+                    border_radius=diam_audicion / 2,
+                    border=ft.Border.all(1, f"{color_nodo}44"),
+                )
+
+                # 2. Círculo interior de captura (se resalta con borde blanco si está seleccionado)
+                halo_captura = ft.Container(
+                    left=ox_px - (diam_diana / 2),
+                    top=oy_px - (diam_diana / 2),
+                    width=diam_diana,
+                    height=diam_diana,
+                    border_radius=diam_diana / 2,
+                    bgcolor=f"{color_nodo}2B",
+                    border=ft.Border.all(
+                        2.5 if seleccionado else (2 if ya_descubierto else 1.5),
+                        "#FFFFFF" if seleccionado else color_nodo,
+                    ),
+                    alignment=ft.Alignment(0, 0),
+                    content=ft.Icon(icono_tipo, size=20, color=color_nodo),
+                )
+
+                # 3. Etiqueta con el nombre debajo del círculo de captura
+                lbl_nodo = ft.Container(
+                    left=max(4.0, min(self.SIZE_LIENZO - 104.0, ox_px - 50.0)),
+                    top=min(self.SIZE_LIENZO - 20.0, oy_px + (diam_diana / 2) + 2),
+                    width=100,
+                    alignment=ft.Alignment(0, 0),
+                    content=ft.Text(
+                        f"{'✓ ' if ya_descubierto else ''}{etiqueta_corta}",
+                        size=10,
+                        weight=ft.FontWeight.W_600,
+                        color=color_nodo,
+                        text_align=ft.TextAlign.CENTER,
+                        overflow=ft.TextOverflow.ELLIPSIS,
+                    ),
+                )
+                controles_nodos.extend([halo_audicion, halo_captura, lbl_nodo])
+
+        self.capa_objetivos.controls = controles_nodos
+
+    def actualizar_cursor_visual(self, cx: float, cy: float, color_hex: str, progreso: float = 0.0):
+        """Actualiza la posición de la muñeca en el lienzo y su anillo de captura."""
+        mitad = self.SIZE_LIENZO / 2
+        px = mitad + (cx * mitad)
+        py = mitad - (cy * mitad)
+        self.grupo_cursor.left = max(0.0, min(self.SIZE_LIENZO - 44.0, px - 22.0))
+        self.grupo_cursor.top = max(0.0, min(self.SIZE_LIENZO - 44.0, py - 22.0))
+        self.punto_cursor.bgcolor = color_hex
+        self.aro_progreso.opacity = 1.0 if progreso > 0.05 else 0.0
+
+    def actualizar_telemetria(self, eval_data: dict, cx: float, cy: float, progreso: float):
+        """Refresca el cursor, la barra de proximidad y el nombre del nodo más cercano."""
         prox = eval_data["proximidad"]
-        color = eval_data["color_hex"]
-        self.actualizar_cursor_visual(cursor_x, cursor_y, color)
+        color_hex = eval_data["color_hex"]
+        obj_cercano = eval_data.get("objetivo_cercano")
+        nombre_cercano = obj_cercano["nombre"] if obj_cercano else "Ninguno"
+
+        self.actualizar_cursor_visual(cx, cy, color_hex, progreso)
+        self.txt_proximidad.value = f"Proximidad: {int(prox * 100)} %  |  Cercano: {nombre_cercano}"
+        self.txt_proximidad.color = color_hex
         self.barra_proximidad.value = prox
-        self.barra_proximidad.color = color
-        self.txt_proximidad_pct.value = f"{int(prox * 100)} %"
-        self.txt_proximidad_pct.color = color
-        self.txt_encontrados.value = str(self.motor.objetivos_encontrados)
+        self.barra_proximidad.color = color_hex
 
-        if eval_data["en_diana"]:
-            self.txt_estado_guia.value = f"¡EN EL BLANCO! Mantén la posición ({int(progreso_captura * 100)} %)..."
-            self.txt_estado_guia.color = ACCENT_GREEN
-        elif prox >= 0.80:
-            self.txt_estado_guia.value = "🔥 ¡Muy caliente! Estás casi encima del sonido"
-            self.txt_estado_guia.color = ACCENT_GREEN
-        elif prox >= 0.45:
-            self.txt_estado_guia.value = "🌤️ Templado: sigue acercándote en esta dirección"
-            self.txt_estado_guia.color = ACCENT_AMBER
-        else:
-            self.txt_estado_guia.value = "❄️ Frío: explora el espacio buscando mayor pulso y luz"
-            self.txt_estado_guia.color = "#38BDF8"
+    def _on_tap_lienzo(self, e: ft.TapEvent):
+        """Convierte las coordenadas de clic del terapeuta a [-1.0, 1.0] para seleccionar o mover."""
+        if not self._conectado:
+            return
+        mitad = self.SIZE_LIENZO / 2
+        x_norm = (e.local_position.x - mitad) / mitad
+        y_norm = (mitad - e.local_position.y) / mitad
+        self.on_colocar_manual(x_norm, y_norm)
 
-    def set_conectado(self, estado: bool):
-        """Atenúa o ilumina los textos y controles según el estado del enlace BLE."""
-        self.conectado = estado
-        self.lbl_titulo.color = ACCENT_CYAN if estado else TEXT_MUTED
-        self.txt_proximidad_pct.color = ACCENT_CYAN if estado else TEXT_MUTED
-        self.txt_encontrados.color = ACCENT_GREEN if estado else TEXT_MUTED
-        self.zona_accesible.border = ft.Border.all(1.5, ACCENT_CYAN if estado else BORDER_SUBTLE)

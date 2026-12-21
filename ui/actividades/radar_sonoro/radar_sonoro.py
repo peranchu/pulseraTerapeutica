@@ -1,0 +1,481 @@
+"""
+Actividad 4: Radar Sonoro Multi-Objetivo (ui/actividades/radar_sonoro/radar_sonoro.py).
+
+Orquestador clínico que conecta:
+- `MotorRadarSonoro`: gestión de hasta `MAX_OBJETIVOS` (6) puntos sonoros persistentes,
+  umbral local de audición (silencio lejos, aparición suave al acercarse y fade-out al salir)
+  y selección/desplazamiento de nodos sin crear puntos accidentales.
+- `PanelRadarSonoro`: lienzo interactivo que diferencia audios grabados frente a notas MIDI
+  y actualiza en vivo el radio de captura y el halo de audición al mover el slider.
+- Guía háptica y LED en la pulsera activa siempre que haya objetivos que buscar.
+"""
+
+import asyncio
+import time
+from tkinter import Tk, filedialog
+import flet as ft
+from ui.actividades.base import ActividadBase
+from ui.actividades.radar_sonoro.radar_motor import MotorRadarSonoro
+from ui.actividades.radar_sonoro.radar_canvas_ui import PanelRadarSonoro
+from ui.theme import (
+    BG_CARD, BG_SUBCARD, BORDER_SUBTLE,
+    ACCENT_CYAN, ACCENT_AMBER, ACCENT_GREEN, TEXT_MUTED,
+    EFECTOS_HAPTICOS
+)
+
+
+class RadarSonoro(ActividadBase):
+    """Controlador principal de la actividad Radar Sonoro Multi-Objetivo."""
+
+    id_actividad = "radar_sonoro"
+    titulo = "4. Radar Sonoro"
+    icono = ft.Icons.RADAR
+
+    def __init__(self, page: ft.Page, cinematica, ble, midi=None):
+        """Inicializa los controles clínicos, la lista de nodos (máx. 6) y el radar."""
+        super().__init__(page, cinematica, ble, midi)
+        self.motor = MotorRadarSonoro(midi=midi)
+        self.panel_radar = PanelRadarSonoro(
+            self.motor, on_colocar_manual=self._on_colocar_objetivo_manual
+        )
+
+        self.busqueda_activa = False
+        self.tiempo_captura_s = 0.65
+        self._inicio_en_diana = 0.0
+        self._ultimo_pulso_ts = 0.0
+        self._ultimo_rgb_enviado = (0, 0, 0)
+        self._id_en_captura: int | None = None
+
+        borde_dd = ft.OutlineInputBorder(side=ft.BorderSide(1, BORDER_SUBTLE))
+        self.lbl_config = ft.Text(
+            "CONFIGURACIÓN DEL PAISAJE SONORO", size=12, weight=ft.FontWeight.BOLD, color=TEXT_MUTED
+        )
+        self.txt_contador_nodos = ft.Text(
+            f"Nodos: {len(self.motor.objetivos)} / {self.motor.MAX_OBJETIVOS}",
+            size=11, weight=ft.FontWeight.BOLD, color=TEXT_MUTED
+        )
+
+        self.btn_iniciar = ft.FilledButton(
+            "INICIAR BÚSQUEDA", icon=ft.Icons.PLAY_ARROW, height=46, expand=True, disabled=True,
+            style=ft.ButtonStyle(bgcolor=BG_SUBCARD, color=TEXT_MUTED, shape=ft.RoundedRectangleBorder(radius=10)),
+            on_click=self._on_toggle_busqueda
+        )
+        self.btn_adaptar_rango = ft.OutlinedButton(
+            "Adaptar Rango", icon=ft.Icons.FIT_SCREEN, height=42, disabled=True,
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=10)),
+            on_click=self._on_adaptar_rango
+        )
+
+        self.btn_cargar_audios = ft.OutlinedButton(
+            "Añadir Audio(s)", icon=ft.Icons.GRAPHIC_EQ, height=40, expand=True, disabled=True,
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=10)),
+            on_click=self._on_seleccionar_audios
+        )
+        self.btn_agregar_midi = ft.OutlinedButton(
+            "Añadir MIDI", icon=ft.Icons.MUSIC_NOTE, height=40, expand=True, disabled=True,
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=10)),
+            on_click=self._on_agregar_nodo_midi
+        )
+        self.btn_vaciar_nodos = ft.IconButton(
+            icon=ft.Icons.DELETE_SWEEP, tooltip="Eliminar todos los puntos sonoros", disabled=True,
+            on_click=self._on_vaciar_nodos
+        )
+
+        self.lista_nodos_ui = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, height=96)
+        self.panel_lista_nodos = ft.Container(
+            padding=8,
+            border_radius=8,
+            bgcolor=BG_SUBCARD,
+            border=ft.Border.all(1, BORDER_SUBTLE),
+            content=self.lista_nodos_ui,
+        )
+
+        self.dd_modo_espacio = ft.Dropdown(
+            label="Geometría del espacio", expand=True, disabled=True, border=borde_dd, text_size=13,
+            value=self.motor.modo_espacio,
+            options=[
+                ft.dropdown.Option(key="2D", text="Plano 2D (Horizontal + Vertical)"),
+                ft.dropdown.Option(key="1D_VERTICAL", text="1D Vertical (Elevación)"),
+                ft.dropdown.Option(key="1D_HORIZONTAL", text="1D Horizontal (Giro)"),
+            ],
+            on_select=self._on_cambiar_modo_espacio
+        )
+        self.dd_efecto_haptico = ft.Dropdown(
+            label="Pulso háptico guía", expand=True, disabled=True, border=borde_dd, text_size=13,
+            value="4",
+            options=[ft.dropdown.Option(key="0", text="Sin vibración (Solo Luz + Audio)")] + [
+                ft.dropdown.Option(key=k, text=txt) for k, txt in EFECTOS_HAPTICOS
+            ]
+        )
+
+        self.txt_amplitud = ft.Text(
+            f"Amplitud retícula paciente: {int(self.motor.factor_amplitud * 100)} %", size=12, color=TEXT_MUTED
+        )
+        self.slider_amplitud = ft.Slider(
+            min=0.50, max=1.20, divisions=14, value=self.motor.factor_amplitud, disabled=True,
+            active_color=TEXT_MUTED, on_change=self._on_cambiar_amplitud
+        )
+
+        self.txt_tolerancia = ft.Text(
+            f"Radio de captura (Círculo visual): {int(self.motor.radio_captura * 100)} %", size=12, color=TEXT_MUTED
+        )
+        self.slider_tolerancia = ft.Slider(
+            min=0.08, max=0.32, divisions=12, value=self.motor.radio_captura, disabled=True,
+            active_color=TEXT_MUTED, on_change=self._on_cambiar_tolerancia
+        )
+
+        self.chk_mostrar_objetivo = ft.Checkbox(
+            label="Mostrar objetivos y radios en pantalla (Desmarcar = búsqueda ciega)",
+            value=True, disabled=True, on_change=self._on_toggle_mostrar_objetivo
+        )
+        self.chk_led_guia = ft.Checkbox(
+            label="Guiar con color LED en pulsera (Azul frío -> Ámbar -> Verde)",
+            value=True, disabled=True
+        )
+    def construir(self) -> ft.Row:
+        """Adapta la retícula al rango calibrado del paciente y construye la vista."""
+        self.motor.adaptar_reticula_a_paciente(self.cinematica)
+        self._refrescar_lista_nodos()
+        self.panel_radar.refrescar_geometria_reticula()
+        self.set_conectado(self.conectado)
+
+        panel_izquierdo = ft.Container(
+            expand=1, padding=16, border_radius=16, bgcolor=BG_CARD, border=ft.Border.all(1, BORDER_SUBTLE),
+            content=ft.Column(
+                spacing=8,
+                controls=[
+                    ft.Row(
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        controls=[self.lbl_config, self.txt_contador_nodos],
+                    ),
+                    ft.Row(controls=[self.btn_iniciar, self.btn_adaptar_rango], spacing=8),
+                    ft.Divider(color=BORDER_SUBTLE, height=4),
+                    ft.Row(
+                        controls=[self.btn_cargar_audios, self.btn_agregar_midi, self.btn_vaciar_nodos],
+                        spacing=6,
+                    ),
+                    self.panel_lista_nodos,
+                    ft.Row(controls=[self.dd_modo_espacio, self.dd_efecto_haptico], spacing=8),
+                    ft.Column(controls=[self.txt_amplitud, self.slider_amplitud], spacing=1),
+                    ft.Column(controls=[self.txt_tolerancia, self.slider_tolerancia], spacing=1),
+                    self.chk_mostrar_objetivo,
+                    self.chk_led_guia,
+                ]
+            )
+        )
+
+        return ft.Row(
+            controls=[panel_izquierdo, self.panel_radar.construir()],
+            spacing=16, vertical_alignment=ft.CrossAxisAlignment.START
+        )
+
+    def _refrescar_lista_nodos(self):
+        """
+        Actualiza la lista visual de nodos sembrados (permite pulsar en un elemento para
+        seleccionarlo y moverlo en el radar) y actualiza el contador `X / 6`.
+        """
+        total = len(self.motor.objetivos)
+        max_obj = self.motor.MAX_OBJETIVOS
+        lleno = total >= max_obj
+
+        self.txt_contador_nodos.value = f"Nodos: {total} / {max_obj}" + (" (Máx.)" if lleno else "")
+        self.txt_contador_nodos.color = (
+            ACCENT_AMBER if (self.conectado and lleno) else (ACCENT_CYAN if self.conectado else TEXT_MUTED)
+        )
+
+        self.btn_cargar_audios.disabled = (not self.conectado) or lleno
+        self.btn_agregar_midi.disabled = (not self.conectado) or lleno
+
+        filas = []
+        if not self.motor.objetivos:
+            filas.append(
+                ft.Text(
+                    f"Sin puntos sonoros (máx. {max_obj}). Pulsa 'Añadir Audio(s)' o 'Añadir MIDI'.",
+                    size=11, color=TEXT_MUTED, italic=True
+                )
+            )
+        else:
+            for obj in self.motor.objetivos:
+                es_audio = obj.get("sonido") is not None
+                icono = ft.Icons.GRAPHIC_EQ if es_audio else ft.Icons.MUSIC_NOTE
+                color = ACCENT_GREEN if obj.get("descubierto") else obj["color"]
+                id_nodo = obj["id"]
+                seleccionado = id_nodo == self.motor.id_seleccionado
+
+                filas.append(
+                    ft.Container(
+                        padding=ft.Padding.symmetric(horizontal=6, vertical=2),
+                        border_radius=6,
+                        bgcolor="#1E293B" if (seleccionado and self.conectado) else None,
+                        on_click=lambda e, nid=id_nodo: self._on_seleccionar_nodo_lista(nid),
+                        content=ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            controls=[
+                                ft.Row(
+                                    spacing=6,
+                                    expand=True,
+                                    controls=[
+                                        ft.Icon(icono, size=15, color=color),
+                                        ft.Text(
+                                            f"{'✓ ' if obj.get('descubierto') else ''}{obj['nombre']}",
+                                            size=12,
+                                            weight=ft.FontWeight.BOLD if seleccionado else ft.FontWeight.NORMAL,
+                                            color="#F1F5F9" if self.conectado else TEXT_MUTED,
+                                            expand=True,
+                                            overflow=ft.TextOverflow.ELLIPSIS,
+                                        ),
+                                    ],
+                                ),
+                                ft.IconButton(
+                                    icon=ft.Icons.CLOSE,
+                                    icon_size=14,
+                                    tooltip="Quitar este sonido",
+                                    disabled=not self.conectado,
+                                    on_click=lambda e, nid=id_nodo: self._on_eliminar_nodo(nid),
+                                ),
+                            ],
+                        ),
+                    )
+                )
+        self.lista_nodos_ui.controls = filas
+
+    def set_conectado(self, estado: bool):
+        """Habilita o atenúa los controles según el estado del enlace BLE."""
+        super().set_conectado(estado)
+        deshabilitado = not estado
+
+        for ctrl in (
+            self.btn_iniciar, self.btn_adaptar_rango, self.btn_vaciar_nodos,
+            self.dd_modo_espacio, self.dd_efecto_haptico, self.slider_amplitud,
+            self.slider_tolerancia, self.chk_mostrar_objetivo, self.chk_led_guia
+        ):
+            ctrl.disabled = deshabilitado
+
+        self.lbl_config.color = ACCENT_CYAN if estado else TEXT_MUTED
+        self._refrescar_lista_nodos()
+
+        if estado:
+            self._actualizar_boton_iniciar()
+            self.slider_amplitud.active_color = ACCENT_CYAN
+            self.slider_tolerancia.active_color = ACCENT_CYAN
+        else:
+            self.page.run_task(self.detener)
+            self.btn_iniciar.style = ft.ButtonStyle(
+                bgcolor=BG_SUBCARD, color=TEXT_MUTED, shape=ft.RoundedRectangleBorder(radius=10)
+            )
+            self.slider_amplitud.active_color = TEXT_MUTED
+            self.slider_tolerancia.active_color = TEXT_MUTED
+
+        self.panel_radar.set_conectado(estado)
+
+    async def detener(self):
+        """Detiene la búsqueda activa, silencia todos los audios y restaura el LED."""
+        self.busqueda_activa = False
+        self._inicio_en_diana = 0.0
+        self._id_en_captura = None
+        self._ultimo_rgb_enviado = (0, 0, 0)
+        self.motor.detener_todos_audios()
+        self._actualizar_boton_iniciar()
+        if self.conectado and self.ble:
+            await self.ble.enviar_comando_control(cmd=0x03, efecto=0, bpm=0, r=52, g=211, b=153)
+        await super().detener()
+
+    def _actualizar_boton_iniciar(self):
+        """Actualiza etiqueta, icono y color del botón principal de búsqueda."""
+        if not self.conectado:
+            self.btn_iniciar.content = "INICIAR BÚSQUEDA"
+            self.btn_iniciar.icon = ft.Icons.PLAY_ARROW
+            return
+        activo = self.busqueda_activa
+        self.btn_iniciar.content = "PAUSAR BÚSQUEDA" if activo else "INICIAR BÚSQUEDA"
+        self.btn_iniciar.icon = ft.Icons.PAUSE if activo else ft.Icons.PLAY_ARROW
+        self.btn_iniciar.style = ft.ButtonStyle(
+            bgcolor=ACCENT_AMBER if activo else ACCENT_GREEN,
+            color="#0D1117", shape=ft.RoundedRectangleBorder(radius=10)
+        )
+    def actualizar_cursor(self):
+        """
+        Bucle de evaluación espacial en tiempo real (~30 Hz):
+        - Si no hay ningún objetivo que buscar (`obj_cercano is None`), mantiene silencio
+          y sin vibración.
+        - Si hay objetivos sembrados, emite el pulso háptico guía en todo el espacio y activa
+          el audio (archivo grabado o nota MIDI) cuando se entra en el halo de audición.
+        """
+        if not self.conectado:
+            return
+
+        cx = self.cinematica.horizontal_norm if self.motor.modo_espacio != "1D_VERTICAL" else 0.0
+        cy = self.cinematica.vertical_norm if self.motor.modo_espacio != "1D_HORIZONTAL" else 0.0
+        eval_data = self.motor.evaluar_espacio(cx, cy, self.busqueda_activa)
+
+        if not self.busqueda_activa:
+            self.panel_radar.actualizar_cursor_visual(cx, cy, ACCENT_CYAN)
+            return
+
+        obj_cercano = eval_data.get("objetivo_cercano")
+        if obj_cercano is None:
+            self._inicio_en_diana = 0.0
+            self._id_en_captura = None
+            self.panel_radar.actualizar_telemetria(eval_data, cx, cy, 0.0)
+            return
+
+        ahora = time.monotonic()
+        prox = eval_data["proximidad"]
+        rgb = eval_data["rgb"]
+
+        # 1. Comprobar permanencia dentro del blanco para marcar descubrimiento
+        progreso_captura = 0.0
+        if eval_data["en_diana"]:
+            id_obj = obj_cercano["id"]
+            if self._id_en_captura != id_obj:
+                self._id_en_captura = id_obj
+                self._inicio_en_diana = ahora
+            transcurrido = ahora - self._inicio_en_diana
+            progreso_captura = min(1.0, transcurrido / self.tiempo_captura_s)
+
+            if transcurrido >= self.tiempo_captura_s and not obj_cercano.get("descubierto"):
+                self.motor.registrar_descubrimiento(obj_cercano)
+                self._refrescar_lista_nodos()
+                self.panel_radar.refrescar_geometria_reticula()
+                self.page.run_task(self._enviar_recompensa_ble)
+        else:
+            self._inicio_en_diana = 0.0
+            self._id_en_captura = None
+
+        # 2. Pulso háptico guía en todo el espacio cuando hay un objeto que buscar;
+        #    el pulso sonoro MIDI solo suena dentro del halo de audición (`en_zona_audicion`)
+        if (ahora - self._ultimo_pulso_ts) >= eval_data["intervalo_pulso_s"]:
+            self._ultimo_pulso_ts = ahora
+            if eval_data.get("en_zona_audicion"):
+                self.motor.emitir_pulso_detector(obj_cercano, eval_data["nota_midi"], prox)
+            efecto = int(self.dd_efecto_haptico.value or 0)
+            if efecto > 0 and self.ble:
+                r_led, g_led, b_led = rgb if self.chk_led_guia.value else (52, 211, 153)
+                self.page.run_task(
+                    self.ble.enviar_comando_control, cmd=0x01, efecto=efecto, bpm=0, r=r_led, g=g_led, b=b_led
+                )
+        elif self.chk_led_guia.value and rgb != self._ultimo_rgb_enviado and self.ble:
+            self._ultimo_rgb_enviado = rgb
+            self.page.run_task(
+                self.ble.enviar_comando_control, cmd=0x03, efecto=0, bpm=0, r=rgb[0], g=rgb[1], b=rgb[2]
+            )
+
+        self.panel_radar.actualizar_telemetria(eval_data, cx, cy, progreso_captura)
+
+    async def _enviar_recompensa_ble(self):
+        """Envía vibración continua y destello verde al descubrir un punto sonoro."""
+        if self.conectado and self.ble:
+            await self.ble.enviar_comando_control(cmd=0x01, efecto=1, bpm=0, r=52, g=211, b=153)
+
+    async def _on_toggle_busqueda(self, e):
+        """Inicia o pausa la exploración espacial."""
+        if not self.conectado:
+            return
+        self.busqueda_activa = not self.busqueda_activa
+        self._inicio_en_diana = 0.0
+        self._id_en_captura = None
+        self._ultimo_rgb_enviado = (0, 0, 0)
+        if not self.busqueda_activa:
+            self.motor.detener_todos_audios()
+            if self.ble:
+                await self.ble.enviar_comando_control(cmd=0x03, efecto=0, bpm=0, r=52, g=211, b=153)
+        self._actualizar_boton_iniciar()
+        self.page.update()
+
+    def _on_colocar_objetivo_manual(self, x_norm: float, y_norm: float):
+        """Selecciona un nodo existente si se pulsa sobre él, o mueve el nodo seleccionado."""
+        self.motor.gestionar_clic_lienzo(x_norm, y_norm)
+        self._refrescar_lista_nodos()
+        self.panel_radar.refrescar_geometria_reticula()
+        self.page.update()
+
+    def _on_seleccionar_nodo_lista(self, id_objetivo: int):
+        """Selecciona un nodo desde la lista lateral para moverlo con un clic en el radar."""
+        if not self.conectado:
+            return
+        self.motor.id_seleccionado = id_objetivo
+        self._refrescar_lista_nodos()
+        self.panel_radar.refrescar_geometria_reticula()
+        self.page.update()
+
+    async def _on_seleccionar_audios(self, e):
+        """Permite seleccionar archivos de audio hasta completar el cupo `MAX_OBJETIVOS` (6)."""
+        cupo_disponible = self.motor.MAX_OBJETIVOS - len(self.motor.objetivos)
+        if cupo_disponible <= 0:
+            return
+
+        def _abrir_dialogo_multiple() -> tuple[str, ...]:
+            raiz = Tk()
+            raiz.withdraw()
+            raiz.attributes("-topmost", True)
+            rutas_sel = filedialog.askopenfilenames(
+                title=f"Seleccionar hasta {cupo_disponible} sonido(s) de la historia sonora",
+                filetypes=[("Archivos de audio", "*.wav *.mp3 *.ogg"), ("Todos los archivos", "*.*")],
+            )
+            raiz.destroy()
+            return rutas_sel
+
+        rutas = await asyncio.to_thread(_abrir_dialogo_multiple)
+        if rutas:
+            for ruta in rutas[:cupo_disponible]:
+                self.motor.agregar_objetivo(ruta_audio=ruta)
+            self._refrescar_lista_nodos()
+            self.panel_radar.refrescar_geometria_reticula()
+            self.page.update()
+
+    def _on_agregar_nodo_midi(self, e):
+        """Siembra un nuevo nodo de síntesis MIDI si no se ha alcanzado `MAX_OBJETIVOS` (6)."""
+        self.motor.agregar_objetivo(ruta_audio=None)
+        self._refrescar_lista_nodos()
+        self.panel_radar.refrescar_geometria_reticula()
+        self.page.update()
+
+    def _on_eliminar_nodo(self, id_objetivo: int):
+        """Elimina un punto sonoro concreto de la retícula."""
+        self.motor.eliminar_objetivo(id_objetivo)
+        self._refrescar_lista_nodos()
+        self.panel_radar.refrescar_geometria_reticula()
+        self.page.update()
+
+    def _on_vaciar_nodos(self, e):
+        """Elimina todos los puntos sonoros del radar."""
+        self.motor.limpiar_todos_objetivos()
+        self._refrescar_lista_nodos()
+        self.panel_radar.refrescar_geometria_reticula()
+        self.page.update()
+
+    def _on_adaptar_rango(self, e):
+        """Recalcula el área accesible usando los grados calibrados del paciente."""
+        self.motor.adaptar_reticula_a_paciente(self.cinematica)
+        self.panel_radar.refrescar_geometria_reticula()
+        self.page.update()
+
+    def _on_cambiar_modo_espacio(self, e):
+        """Alterna entre búsqueda bidimensional (2D) o unidimensional (1D Vertical / Horizontal)."""
+        val = e.control.value or str(e.data or "")
+        if val in ("2D", "1D_VERTICAL", "1D_HORIZONTAL"):
+            self.motor.modo_espacio = val
+            self.motor.adaptar_reticula_a_paciente(self.cinematica)
+            self.panel_radar.refrescar_geometria_reticula()
+            self.page.update()
+
+    def _on_cambiar_amplitud(self, e):
+        """Modifica el factor multiplicador de amplitud terapéutica (50 % - 120 %)."""
+        self.motor.factor_amplitud = round(self.slider_amplitud.value, 2)
+        self.txt_amplitud.value = f"Amplitud retícula paciente: {int(self.motor.factor_amplitud * 100)} %"
+        self.motor.adaptar_reticula_a_paciente(self.cinematica)
+        self.panel_radar.refrescar_geometria_reticula()
+        self.page.update()
+
+    def _on_cambiar_tolerancia(self, e):
+        """Ajusta el radio de captura y actualiza en vivo el tamaño del círculo y su halo."""
+        self.motor.radio_captura = round(self.slider_tolerancia.value, 2)
+        self.txt_tolerancia.value = f"Radio de captura (Círculo visual): {int(self.motor.radio_captura * 100)} %"
+        self.panel_radar.refrescar_geometria_reticula()
+        self.page.update()
+
+    def _on_toggle_mostrar_objetivo(self, e):
+        """Muestra u oculta los objetivos y sus círculos en pantalla (modo búsqueda ciega)."""
+        self.panel_radar.mostrar_objetivo = bool(self.chk_mostrar_objetivo.value)
+        self.panel_radar.refrescar_geometria_reticula()
+        self.page.update()

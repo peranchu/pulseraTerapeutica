@@ -1,18 +1,18 @@
 """
-Motor Espacial, Retícula Adaptativa y Audio del Radar Sonoro (ui/actividades/radar_sonoro/radar_motor.py).
+Motor Espacial Multi-Objetivo y Paisaje Sonoro (ui/actividades/radar_sonoro/radar_motor.py).
 
-Gestiona la lógica matemática y multisensorial de la Actividad 4 ("Buscador de Metales"):
-- Adapta los límites espaciales de búsqueda al rango articular calibrado del paciente
-  (`rango_h`, `rango_v`) y al factor de amplitud terapéutica (50 % - 120 %).
-- Calcula la proximidad normalizada (`0.0` lejos -> `1.0` en el blanco) en modos 2D y 1D.
-- Modula la frecuencia de pulsos tipo detector de metales (LED RGB + vibración háptica).
-- Reproduce archivos de audio de la historia sonora del paciente (`.wav`, `.mp3`, `.ogg`)
-  variando su volumen suavemente según la cercanía al punto objetivo, o sintetiza tonos MIDI.
+Gestiona hasta `MAX_OBJETIVOS` (6) puntos sonoros persistentes en el espacio calibrado:
+- Cada objetivo tiene su propio archivo de audio (`.wav`, `.mp3`, `.ogg`) o nota MIDI.
+- Silencio absoluto cuando no hay nodos sembrados o cuando el cursor está fuera del
+  halo de audición (`radio_audicion`).
+- Los objetivos permanecen fijos tras ser descubiertos y se pueden seleccionar para moverlos.
 """
 
 import math
 import os
 import random
+
+os.environ.setdefault("SDL_AUDIODRIVER", "directsound")
 
 try:
     import pygame
@@ -20,32 +20,16 @@ try:
 except ImportError:
     PYGAME_DISPONIBLE = False
 
-class MotorRadarSonoro:
-    """
-    Motor de cálculo espacial adaptativo, guía multisensorial y audio personalizado.
 
-    Attributes:
-        midi (GestorMIDI | None): Controlador de salida MIDI para síntesis de respaldo.
-        modo_espacio (str): Geometría de búsqueda ('2D', '1D_VERTICAL' o '1D_HORIZONTAL').
-        limite_x (float): Semiancho accesible normalizado en X (0.15 a 1.0) según movilidad real.
-        limite_y (float): Semialto accesible normalizado en Y (0.15 a 1.0) según movilidad real.
-        factor_amplitud (float): Multiplicador terapéutico del área (0.50 a 1.20, defecto 0.85).
-        radio_captura (float): Distancia normalizada máxima para considerar encontrado el objetivo.
-        objetivo_x (float): Coordenada X actual del sonido oculto dentro de `[-limite_x, limite_x]`.
-        objetivo_y (float): Coordenada Y actual del sonido oculto dentro de `[-limite_y, limite_y]`.
-        objetivos_encontrados (int): Contador acumulado de sonidos descubiertos en la sesión.
-        ruta_audio (str | None): Ruta al archivo de audio cargado (historia sonora del paciente).
-        nombre_audio (str): Nombre legible del archivo cargado o modo MIDI activo.
-        audio_cargado (bool): True si existe un archivo de audio listo para modular volumen.
-    """
+class MotorRadarSonoro:
+    """Motor de cálculo espacial adaptativo multi-objetivo con mezcla de audio por proximidad."""
+
+    MAX_OBJETIVOS = 6
+    PALETA_NODOS = ("#38BDF8", "#FBBF24", "#A78BFA", "#F472B6", "#34D399", "#FB923C")
+    PENTATONICA = (0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24)
 
     def __init__(self, midi=None):
-        """
-        Inicializa el motor del radar sonoro y el mezclador de audio si está disponible.
-
-        Args:
-            midi (GestorMIDI | None): Instancia del gestor MIDI de la aplicación.
-        """
+        """Inicializa el motor multi-objetivo con un primer nodo sonoro por defecto."""
         self.midi = midi
         self.modo_espacio = "2D"
         self.limite_x = 0.85
@@ -53,34 +37,34 @@ class MotorRadarSonoro:
         self.factor_amplitud = 0.85
         self.radio_captura = 0.16
 
-        self.objetivo_x = 0.0
-        self.objetivo_y = 0.45
+        self.objetivos: list[dict] = []
+        self.id_seleccionado: int | None = None
         self.objetivos_encontrados = 0
+        self._siguiente_id = 1
+        self._mixer_listo = False
 
-        self.ruta_audio: str | None = None
-        self.nombre_audio = "Síntesis MIDI (Sin archivo)"
-        self.audio_cargado = False
-        self._canal_audio = None
-        self._sonido_pygame = None
+        self.agregar_objetivo(x=0.0, y=0.45)
 
-        if PYGAME_DISPONIBLE:
-            try:
-                if not pygame.mixer.get_init():
-                    pygame.mixer.init(frequency=44100, size=-16, channels=2, buffer=512)
-            except Exception as err:
-                print(f"[RADAR AUDIO INIT] {err}")
+    def _asegurar_mixer(self) -> bool:
+        """Inicializa `pygame.mixer` con 16 canales simultáneos bajo demanda."""
+        if not PYGAME_DISPONIBLE:
+            return False
+        try:
+            if not pygame.mixer.get_init():
+                pygame.mixer.init(frequency=44100, size=-16, channels=2, buffer=512)
+                pygame.mixer.set_num_channels(16)
+            self._mixer_listo = True
+            return True
+        except Exception:
+            self._mixer_listo = False
+            return False
+    @property
+    def radio_audicion(self) -> float:
+        """Radio espacial alrededor de cada nodo donde el audio o MIDI empieza a sonar."""
+        return max(0.28, min(0.65, self.radio_captura * 2.2))
+
     def adaptar_reticula_a_paciente(self, cinematica):
-        """
-        Ajusta los límites activos de la retícula (`limite_x`, `limite_y`) proporcionalmente
-        al rango articular calibrado del paciente (`rango_h` y `rango_v` en grados).
-
-        Si un paciente tiene movilidad asimétrica (ej. 60° verticales frente a 20° horizontales),
-        el eje más limitado se escala proporcionalmente para que todos los puntos dentro de la
-        retícula sean cómodamente alcanzables, modulados por `self.factor_amplitud`.
-
-        Args:
-            cinematica (ProcesadorCinematico): Procesador con los rangos calibrados en grados.
-        """
+        """Escala los límites activos de la retícula según el rango calibrado del paciente."""
         rango_h = max(5.0, float(getattr(cinematica, "rango_h", 40.0)))
         rango_v = max(5.0, float(getattr(cinematica, "rango_v", 40.0)))
         max_rango = max(rango_h, rango_v)
@@ -96,161 +80,251 @@ class MotorRadarSonoro:
         elif self.modo_espacio == "1D_HORIZONTAL":
             self.limite_y = 0.0
 
-        self.objetivo_x = max(-self.limite_x, min(self.limite_x, self.objetivo_x))
-        self.objetivo_y = max(-self.limite_y, min(self.limite_y, self.objetivo_y))
+        for obj in self.objetivos:
+            obj["x"] = max(-self.limite_x, min(self.limite_x, obj["x"]))
+            obj["y"] = max(-self.limite_y, min(self.limite_y, obj["y"]))
 
-    def cargar_archivo_audio(self, ruta: str) -> tuple[bool, str]:
-        """
-        Carga un archivo de sonido significativo del paciente (`.wav`, `.mp3`, `.ogg`)
-        para reproducirlo en bucle modulando su volumen según la cercanía espacial.
+    def agregar_objetivo(
+        self, x: float | None = None, y: float | None = None, ruta_audio: str | None = None
+    ) -> tuple[bool, str]:
+        """Añade un nuevo punto sonoro fijo dentro del área accesible (máx. `MAX_OBJETIVOS`)."""
+        if len(self.objetivos) >= self.MAX_OBJETIVOS:
+            return False, f"Límite máximo alcanzado ({self.MAX_OBJETIVOS} puntos sonoros)."
 
-        Args:
-            ruta (str): Ruta completa en disco al archivo de audio seleccionado.
+        if x is None or y is None:
+            x, y = self._coordenada_aleatoria_libre()
+        else:
+            x = max(-self.limite_x, min(self.limite_x, x))
+            y = max(-self.limite_y, min(self.limite_y, y))
 
-        Returns:
-            tuple[bool, str]: Tupla `(exito, mensaje_estado)` para mostrar en la interfaz.
-        """
-        if not ruta or not os.path.isfile(ruta):
-            return False, "Archivo no encontrado."
+        sonido_pg = None
+        nombre = f"Tono MIDI #{self._siguiente_id}"
 
-        if not PYGAME_DISPONIBLE:
-            return False, "Instala 'pygame' (pip install pygame) para reproducir archivos de audio."
-
-        try:
-            self.detener_audio()
-            if not pygame.mixer.get_init():
-                pygame.mixer.init()
-            self._sonido_pygame = pygame.mixer.Sound(ruta)
-            self.ruta_audio = ruta
-            self.nombre_audio = os.path.basename(ruta)
-            self.audio_cargado = True
-            return True, f"Audio listo: {self.nombre_audio}"
-        except Exception as err:
-            self.audio_cargado = False
-            self.nombre_audio = "Síntesis MIDI (Sin archivo)"
-            return False, f"Error al cargar audio: {err}"
-
-    def limpiar_archivo_audio(self):
-        """Descarga el archivo de audio personalizado y vuelve al modo de síntesis MIDI."""
-        self.detener_audio()
-        self._sonido_pygame = None
-        self.ruta_audio = None
-        self.audio_cargado = False
-        self.nombre_audio = "Síntesis MIDI (Sin archivo)"
-
-    def actualizar_volumen_audio(self, activo: bool, proximidad: float):
-        """
-        Arranca, modula el volumen o detiene el archivo de audio cargado según la proximidad.
-
-        Aplica una curva cuadrática suave (`proximidad ** 1.6`) para que el sonido emerja
-        con claridad al acercarse al blanco, imitando la sintonización de una emisora.
-
-        Args:
-            activo (bool): True si la búsqueda está en marcha; False para silenciar.
-            proximidad (float): Cercanía normalizada al objetivo (`0.0` lejos -> `1.0` centro).
-        """
-        if not (self.audio_cargado and self._sonido_pygame and PYGAME_DISPONIBLE):
-            return
-
-        if not activo:
-            self.detener_audio()
-            return
-
-        volumen = max(0.02, min(1.0, proximidad ** 1.6))
-        if self._canal_audio is None or not self._canal_audio.get_busy():
-            self._canal_audio = self._sonido_pygame.play(loops=-1)
-        if self._canal_audio is not None:
-            self._canal_audio.set_volume(volumen)
-
-    def detener_audio(self):
-        """Detiene inmediatamente la reproducción del archivo de audio en curso."""
-        if self._canal_audio is not None:
+        if ruta_audio:
+            if not os.path.isfile(ruta_audio):
+                return False, "Archivo no encontrado."
+            if not self._asegurar_mixer():
+                return False, "Instala 'pygame' para reproducir archivos de audio."
             try:
-                self._canal_audio.stop()
-            except Exception:
-                pass
-            self._canal_audio = None
-    def colocar_objetivo_manual(self, x_norm: float, y_norm: float):
-        """
-        Coloca el sonido oculto en la posición elegida manualmente por el terapeuta en el radar,
-        acotándola dentro de los límites accesibles del paciente (`[-limite_x, limite_x]`).
+                sonido_pg = pygame.mixer.Sound(ruta_audio)
+                nombre = os.path.basename(ruta_audio)
+            except Exception as err:
+                return False, f"Error al cargar audio: {err}"
 
-        Args:
-            x_norm (float): Coordenada horizontal normalizada (`-1.0` a `1.0`).
-            y_norm (float): Coordenada vertical normalizada (`-1.0` a `1.0`).
-        """
-        self.objetivo_x = max(-self.limite_x, min(self.limite_x, x_norm))
-        self.objetivo_y = max(-self.limite_y, min(self.limite_y, y_norm))
+        color_nodo = self.PALETA_NODOS[(self._siguiente_id - 1) % len(self.PALETA_NODOS)]
+        nota_base = 60 + self.PENTATONICA[(self._siguiente_id - 1) % len(self.PENTATONICA)]
 
-    def generar_objetivo_aleatorio(self):
+        nuevo_id = self._siguiente_id
+        self.objetivos.append({
+            "id": nuevo_id,
+            "x": x,
+            "y": y,
+            "nombre": nombre,
+            "ruta_audio": ruta_audio,
+            "sonido": sonido_pg,
+            "canal": None,
+            "volumen_actual": 0.0,
+            "descubierto": False,
+            "capturas": 0,
+            "color": color_nodo,
+            "nota_midi": nota_base,
+        })
+        self.id_seleccionado = nuevo_id
+        self._siguiente_id += 1
+        return True, f"Añadido: {nombre}"
+
+    def eliminar_objetivo(self, id_objetivo: int):
+        """Detiene el audio de un nodo concreto y lo elimina del espacio."""
+        restantes = []
+        for obj in self.objetivos:
+            if obj["id"] == id_objetivo:
+                self._detener_canal_objetivo(obj)
+            else:
+                restantes.append(obj)
+        self.objetivos = restantes
+        if self.id_seleccionado == id_objetivo:
+            self.id_seleccionado = self.objetivos[-1]["id"] if self.objetivos else None
+
+    def limpiar_todos_objetivos(self):
+        """Detiene todos los audios y vacía la retícula."""
+        self.detener_todos_audios()
+        self.objetivos.clear()
+        self.id_seleccionado = None
+        self._siguiente_id = 1
+
+    def gestionar_clic_lienzo(self, x_norm: float, y_norm: float):
         """
-        Genera una nueva posición objetivo aleatoria dentro de la retícula accesible del paciente,
-        procurando que quede separada al menos `0.30` unidades del objetivo anterior.
+        Gestiona el clic del musicoterapeuta en el radar sin crear nodos accidentales:
+        - Si hace clic encima de un nodo existente, lo selecciona.
+        - Si hace clic en cualquier otra zona, mueve allí el nodo seleccionado.
         """
-        for _ in range(12):
+        if not self.objetivos:
+            return
+
+        x = max(-self.limite_x, min(self.limite_x, x_norm))
+        y = max(-self.limite_y, min(self.limite_y, y_norm))
+
+        radio_sel = max(0.11, self.radio_captura * 0.85)
+        for obj in self.objetivos:
+            if math.hypot(obj["x"] - x, obj["y"] - y) <= radio_sel:
+                self.id_seleccionado = obj["id"]
+                return
+
+        objetivo_mover = next(
+            (o for o in self.objetivos if o["id"] == self.id_seleccionado),
+            self.objetivos[-1],
+        )
+        self.id_seleccionado = objetivo_mover["id"]
+        objetivo_mover["x"] = x
+        objetivo_mover["y"] = y
+
+    def _coordenada_aleatoria_libre(self) -> tuple[float, float]:
+        """Busca una coordenada aleatoria separada al menos `0.32` de los nodos actuales."""
+        for _ in range(15):
             nx = random.uniform(-self.limite_x, self.limite_x) if self.limite_x > 0 else 0.0
             ny = random.uniform(-self.limite_y, self.limite_y) if self.limite_y > 0 else 0.0
-            if math.hypot(nx - self.objetivo_x, ny - self.objetivo_y) >= 0.30:
-                self.objetivo_x = nx
-                self.objetivo_y = ny
-                return
-        self.objetivo_x = random.uniform(-self.limite_x, self.limite_x) if self.limite_x > 0 else 0.0
-        self.objetivo_y = random.uniform(-self.limite_y, self.limite_y) if self.limite_y > 0 else 0.0
-
-    def evaluar_proximidad(self, cursor_x: float, cursor_y: float) -> dict:
+            if all(math.hypot(nx - o["x"], ny - o["y"]) >= 0.32 for o in self.objetivos):
+                return nx, ny
+        nx = random.uniform(-self.limite_x, self.limite_x) if self.limite_x > 0 else 0.0
+        ny = random.uniform(-self.limite_y, self.limite_y) if self.limite_y > 0 else 0.0
+        return nx, ny
+    def evaluar_espacio(self, cursor_x: float, cursor_y: float, busqueda_activa: bool) -> dict:
         """
-        Evalúa la posición actual de la muñeca frente al objetivo oculto y calcula los
-        parámetros de guía multisensorial (proximidad, intervalo de pulso, color LED y nota).
-
-        Args:
-            cursor_x (float): Posición horizontal normalizada de la muñeca (`-1.0` a `1.0`).
-            cursor_y (float): Posición vertical normalizada de la muñeca (`-1.0` a `1.0`).
-
-        Returns:
-            dict: Diccionario con distancia, proximidad, en_diana, intervalo_pulso_s, rgb, color_hex y nota_midi.
+        Evalúa la posición de la muñeca frente a TODOS los objetivos sembrados:
+        - Silencio absoluto si no hay objetivos o si `dist >= radio_audicion`.
+        - Entrada suave al cruzar `radio_audicion` hasta volumen 1.0 dentro de `radio_captura`.
         """
-        dx = (cursor_x - self.objetivo_x) if self.modo_espacio != "1D_VERTICAL" else 0.0
-        dy = (cursor_y - self.objetivo_y) if self.modo_espacio != "1D_HORIZONTAL" else 0.0
-        distancia = math.hypot(dx, dy)
+        if not self.objetivos:
+            return {
+                "objetivo_cercano": None,
+                "distancia": 999.0,
+                "proximidad": 0.0,
+                "en_diana": False,
+                "en_zona_audicion": False,
+                "intervalo_pulso_s": 1.1,
+                "rgb": (56, 189, 248),
+                "color_hex": "#38BDF8",
+                "nota_midi": 60,
+            }
 
-        dist_max = max(0.35, math.hypot(max(0.2, self.limite_x * 2), max(0.2, self.limite_y * 2)))
-        proximidad = max(0.0, min(1.0, 1.0 - (distancia / dist_max)))
-        en_diana = distancia <= self.radio_captura
+        r_aud = self.radio_audicion
+        r_cap = self.radio_captura
+        dist_global = max(0.35, math.hypot(max(0.2, self.limite_x * 2), max(0.2, self.limite_y * 2)))
 
+        mejor_obj = None
+        mejor_dist = 999.0
+
+        for obj in self.objetivos:
+            dx = (cursor_x - obj["x"]) if self.modo_espacio != "1D_VERTICAL" else 0.0
+            dy = (cursor_y - obj["y"]) if self.modo_espacio != "1D_HORIZONTAL" else 0.0
+            dist = math.hypot(dx, dy)
+
+            if dist >= r_aud:
+                ganancia_local = 0.0
+            elif dist <= r_cap:
+                ganancia_local = 1.0
+            else:
+                tramo = (r_aud - dist) / max(0.05, r_aud - r_cap)
+                ganancia_local = max(0.0, min(1.0, tramo ** 1.6))
+
+            self._modular_audio_objetivo(obj, busqueda_activa, ganancia_local)
+
+            if dist < mejor_dist:
+                mejor_dist = dist
+                mejor_obj = obj
+
+        proximidad = max(0.0, min(1.0, 1.0 - (mejor_dist / dist_global)))
+        en_diana = mejor_dist <= r_cap
+        en_zona_audicion = mejor_dist < r_aud
         intervalo_pulso_s = max(0.14, 1.10 - (proximidad ** 1.3) * 0.96)
 
-        if proximidad < 0.45:
+        if not en_zona_audicion:
             rgb = (56, 189, 248)
             color_hex = "#38BDF8"
-        elif proximidad < 0.80:
+        elif not en_diana:
             rgb = (251, 191, 36)
             color_hex = "#FBBF24"
         else:
             rgb = (52, 211, 153)
             color_hex = "#34D399"
 
-        pentatonica = (0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24)
-        idx_nota = min(len(pentatonica) - 1, int(proximidad * len(pentatonica)))
-        nota_midi = 60 + pentatonica[idx_nota]
+        idx_nota = min(len(self.PENTATONICA) - 1, int(proximidad * len(self.PENTATONICA)))
+        nota_midi = 60 + self.PENTATONICA[idx_nota]
 
         return {
-            "distancia": distancia,
+            "objetivo_cercano": mejor_obj,
+            "distancia": mejor_dist,
             "proximidad": proximidad,
             "en_diana": en_diana,
+            "en_zona_audicion": en_zona_audicion,
             "intervalo_pulso_s": intervalo_pulso_s,
             "rgb": rgb,
             "color_hex": color_hex,
             "nota_midi": nota_midi,
         }
 
-    def emitir_pulso_detector(self, nota_midi: int, proximidad: float):
-        """Emite un bip MIDI breve cuando no hay archivo de audio personalizado cargado."""
-        if not self.audio_cargado and self.midi and self.midi.conectado:
+    def _modular_audio_objetivo(self, obj: dict, activo: bool, ganancia_objetivo: float):
+        """Controla la aparición y el desvanecimiento (`fade-in` / `fade-out`) de un nodo de audio."""
+        sonido = obj.get("sonido")
+        if sonido is None or not PYGAME_DISPONIBLE:
+            return
+
+        if not activo or ganancia_objetivo <= 0.0:
+            vol_prev = obj.get("volumen_actual", 0.0)
+            if vol_prev > 0.03 and obj.get("canal") is not None:
+                nuevo_vol = vol_prev * 0.65
+                obj["volumen_actual"] = nuevo_vol
+                obj["canal"].set_volume(nuevo_vol)
+            else:
+                self._detener_canal_objetivo(obj)
+            return
+
+        vol_suavizado = obj.get("volumen_actual", 0.0) * 0.55 + ganancia_objetivo * 0.45
+        obj["volumen_actual"] = vol_suavizado
+
+        canal = obj.get("canal")
+        if canal is None or not canal.get_busy():
+            canal = sonido.play(loops=-1)
+            obj["canal"] = canal
+        if canal is not None:
+            canal.set_volume(vol_suavizado)
+
+    def _detener_canal_objetivo(self, obj: dict):
+        """Silencia y libera el canal de audio de un objetivo."""
+        canal = obj.get("canal")
+        if canal is not None:
+            try:
+                canal.stop()
+            except Exception:
+                pass
+        obj["canal"] = None
+        obj["volumen_actual"] = 0.0
+
+    def detener_todos_audios(self):
+        """Detiene inmediatamente la reproducción de todos los objetivos cargados."""
+        for obj in self.objetivos:
+            self._detener_canal_objetivo(obj)
+
+    def registrar_descubrimiento(self, obj: dict):
+        """Marca un objetivo como descubierto sin moverlo ni eliminarlo del espacio."""
+        if obj is None:
+            return
+        if not obj["descubierto"]:
+            obj["descubierto"] = True
+            self.objetivos_encontrados += 1
+        obj["capturas"] += 1
+
+        if self.midi and self.midi.conectado:
+            self.midi.tocar_notas((60, 64, 67, 72), velocidad=110, duracion=0.40)
+
+    def emitir_pulso_detector(self, obj_cercano: dict | None, nota_midi: int, proximidad: float):
+        """
+        Emite un pulso MIDI breve ÚNICAMENTE cuando:
+        1. Existe un nodo cercano (`obj_cercano is not None`) que es de tipo MIDI (`sonido is None`).
+        2. El cursor está dentro de su halo de audición (`distancia < radio_audicion`).
+        """
+        if obj_cercano is None or obj_cercano.get("sonido") is not None:
+            return
+        if self.midi and self.midi.conectado:
             vel = int(45 + proximidad * 80)
             self.midi.tocar_notas((nota_midi,), velocidad=vel, duracion=0.09)
-
-    def emitir_acorde_recompensa(self):
-        """Dispara un acorde mayor luminoso al descubrir y capturar el objetivo sonoro."""
-        self.objetivos_encontrados += 1
-        if self.midi and self.midi.conectado:
-            self.midi.tocar_notas((60, 64, 67, 72), velocidad=112, duracion=0.45)
