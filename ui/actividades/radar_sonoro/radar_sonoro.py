@@ -3,11 +3,10 @@ Actividad 4: Radar Sonoro Multi-Objetivo (ui/actividades/radar_sonoro/radar_sono
 
 Orquestador clínico que conecta:
 - `MotorRadarSonoro`: gestión de hasta `MAX_OBJETIVOS` (6) puntos sonoros persistentes,
-  selector de nota o acorde MIDI por nodo, umbral local de audición y descubrimiento limpio
-  sin acorde de recompensa intrusivo.
+  selector de nota o acorde MIDI por nodo, control de volumen maestro con botón Mute y
+  descubrimiento limpio sin acorde de recompensa intrusivo.
 - `PanelRadarSonoro`: lienzo interactivo que diferencia audios grabados frente a notas MIDI
   y actualiza en vivo el radio de captura y el halo de audición.
-- Guía háptica y LED en la pulsera activa siempre que haya objetivos que buscar.
 """
 
 import asyncio
@@ -32,7 +31,7 @@ class RadarSonoro(ActividadBase):
     icono = ft.Icons.RADAR
 
     def __init__(self, page: ft.Page, cinematica, ble, midi=None):
-        """Inicializa los controles clínicos, el selector MIDI, la lista de nodos y el radar."""
+        """Inicializa los controles clínicos, volumen maestro, selector MIDI y radar."""
         super().__init__(page, cinematica, ble, midi)
         self.motor = MotorRadarSonoro(midi=midi)
         self.panel_radar = PanelRadarSonoro(
@@ -66,7 +65,20 @@ class RadarSonoro(ActividadBase):
             on_click=self._on_adaptar_rango
         )
 
-        # Selector de nota o acorde MIDI (aplica al crear un nodo MIDI o al modificar el seleccionado)
+        self.btn_mute = ft.IconButton(
+            icon=ft.Icons.VOLUME_UP,
+            tooltip="Silenciar / Activar sonido (Mute)",
+            disabled=True,
+            on_click=self._on_toggle_mute,
+        )
+        self.txt_volumen = ft.Text(
+            f"Volumen: {int(self.motor.volumen_maestro * 100)} %", size=12, color=TEXT_MUTED
+        )
+        self.slider_volumen = ft.Slider(
+            min=0.0, max=1.0, divisions=20, value=self.motor.volumen_maestro, expand=True, disabled=True,
+            active_color=TEXT_MUTED, on_change=self._on_cambiar_volumen
+        )
+
         self.dd_preset_midi = ft.Dropdown(
             label="Nota / Acorde MIDI", expand=True, disabled=True, border=borde_dd, text_size=12,
             value="C4",
@@ -96,7 +108,7 @@ class RadarSonoro(ActividadBase):
             on_click=self._on_vaciar_nodos
         )
 
-        self.lista_nodos_ui = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, height=88)
+        self.lista_nodos_ui = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, height=82)
         self.panel_lista_nodos = ft.Container(
             padding=8,
             border_radius=8,
@@ -147,7 +159,6 @@ class RadarSonoro(ActividadBase):
             label="Guiar con color LED en pulsera (Azul frío -> Ámbar -> Verde)",
             value=True, disabled=True
         )
-
     def construir(self) -> ft.Row:
         """Adapta la retícula al rango calibrado del paciente y construye la vista."""
         self.motor.adaptar_reticula_a_paciente(self.cinematica)
@@ -155,16 +166,24 @@ class RadarSonoro(ActividadBase):
         self.panel_radar.refrescar_geometria_reticula()
         self.set_conectado(self.conectado)
 
+        fila_volumen = ft.Row(
+            spacing=4,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[self.btn_mute, self.txt_volumen, self.slider_volumen],
+        )
+
         panel_izquierdo = ft.Container(
             expand=1, padding=16, border_radius=16, bgcolor=BG_CARD, border=ft.Border.all(1, BORDER_SUBTLE),
             content=ft.Column(
-                spacing=7,
+                spacing=6,
+                scroll=ft.ScrollMode.AUTO,
                 controls=[
                     ft.Row(
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                         controls=[self.lbl_config, self.txt_contador_nodos],
                     ),
                     ft.Row(controls=[self.btn_iniciar, self.btn_adaptar_rango], spacing=8),
+                    fila_volumen,
                     ft.Divider(color=BORDER_SUBTLE, height=4),
                     ft.Row(controls=[self.dd_preset_midi, self.btn_agregar_midi], spacing=6),
                     ft.Row(
@@ -200,7 +219,6 @@ class RadarSonoro(ActividadBase):
         self.btn_cargar_audios.disabled = (not self.conectado) or lleno
         self.btn_agregar_midi.disabled = (not self.conectado) or lleno
 
-        # Sincronizar dropdown MIDI si el nodo seleccionado es de tipo MIDI
         nodo_sel = next((o for o in self.motor.objetivos if o["id"] == self.motor.id_seleccionado), None)
         if nodo_sel is not None and nodo_sel.get("sonido") is None:
             self.dd_preset_midi.value = nodo_sel.get("preset_midi", "C4")
@@ -264,8 +282,8 @@ class RadarSonoro(ActividadBase):
         deshabilitado = not estado
 
         for ctrl in (
-            self.btn_iniciar, self.btn_adaptar_rango, self.dd_preset_midi,
-            self.btn_reiniciar_desc, self.btn_vaciar_nodos,
+            self.btn_iniciar, self.btn_adaptar_rango, self.btn_mute, self.slider_volumen,
+            self.dd_preset_midi, self.btn_reiniciar_desc, self.btn_vaciar_nodos,
             self.dd_modo_espacio, self.dd_efecto_haptico, self.slider_amplitud,
             self.slider_tolerancia, self.chk_mostrar_objetivo, self.chk_led_guia
         ):
@@ -276,6 +294,7 @@ class RadarSonoro(ActividadBase):
 
         if estado:
             self._actualizar_boton_iniciar()
+            self._actualizar_ui_volumen()
             self.slider_amplitud.active_color = ACCENT_CYAN
             self.slider_tolerancia.active_color = ACCENT_CYAN
         else:
@@ -283,6 +302,7 @@ class RadarSonoro(ActividadBase):
             self.btn_iniciar.style = ft.ButtonStyle(
                 bgcolor=BG_SUBCARD, color=TEXT_MUTED, shape=ft.RoundedRectangleBorder(radius=10)
             )
+            self.slider_volumen.active_color = TEXT_MUTED
             self.slider_amplitud.active_color = TEXT_MUTED
             self.slider_tolerancia.active_color = TEXT_MUTED
 
@@ -314,13 +334,18 @@ class RadarSonoro(ActividadBase):
             color="#0D1117", shape=ft.RoundedRectangleBorder(radius=10)
         )
 
+    def _actualizar_ui_volumen(self):
+        """Refresca el icono Mute, la etiqueta de porcentaje y el color del slider de volumen."""
+        mute = self.motor.silenciado or self.motor.volumen_maestro <= 0.0
+        self.btn_mute.icon = ft.Icons.VOLUME_OFF if mute else ft.Icons.VOLUME_UP
+        self.btn_mute.icon_color = ACCENT_AMBER if mute else ACCENT_CYAN
+        self.txt_volumen.value = (
+            "Silenciado" if self.motor.silenciado else f"Volumen: {int(self.motor.volumen_maestro * 100)} %"
+        )
+        self.txt_volumen.color = ACCENT_AMBER if mute else "#F1F5F9"
+        self.slider_volumen.active_color = TEXT_MUTED if self.motor.silenciado else ACCENT_CYAN
     def actualizar_cursor(self):
-        """
-        Bucle de evaluación espacial en tiempo real (~30 Hz):
-        - Si no hay objetivos que buscar, mantiene silencio y sin vibración.
-        - Si hay objetivos sembrados, emite el pulso háptico guía en todo el espacio y activa
-          el audio o preset MIDI al entrar en el halo de audición (`en_zona_audicion`).
-        """
+        """Bucle de evaluación espacial en tiempo real (~30 Hz)."""
         if not self.conectado:
             return
 
@@ -342,7 +367,6 @@ class RadarSonoro(ActividadBase):
         ahora = time.monotonic()
         rgb = eval_data["rgb"]
 
-        # 1. Comprobar permanencia dentro del blanco para marcar descubrimiento (sin acorde intrusivo)
         progreso_captura = 0.0
         if eval_data["en_diana"]:
             id_obj = obj_cercano["id"]
@@ -361,7 +385,6 @@ class RadarSonoro(ActividadBase):
             self._inicio_en_diana = 0.0
             self._id_en_captura = None
 
-        # 2. Pulso háptico guía en todo el espacio; nota/acorde MIDI dentro del halo de audición
         if (ahora - self._ultimo_pulso_ts) >= eval_data["intervalo_pulso_s"]:
             self._ultimo_pulso_ts = ahora
             if eval_data.get("en_zona_audicion"):
@@ -398,6 +421,22 @@ class RadarSonoro(ActividadBase):
             if self.ble:
                 await self.ble.enviar_comando_control(cmd=0x03, efecto=0, bpm=0, r=52, g=211, b=153)
         self._actualizar_boton_iniciar()
+        self.page.update()
+
+    def _on_cambiar_volumen(self, e):
+        """Ajusta el volumen maestro (0 % - 100 %) para audios y notas MIDI."""
+        self.motor.volumen_maestro = round(self.slider_volumen.value, 2)
+        if self.motor.volumen_maestro > 0.0 and self.motor.silenciado:
+            self.motor.silenciado = False
+        self._actualizar_ui_volumen()
+        self.page.update()
+
+    def _on_toggle_mute(self, e):
+        """Activa o desactiva el silencio rápido manteniendo el nivel del slider."""
+        self.motor.silenciado = not self.motor.silenciado
+        if self.motor.silenciado:
+            self.motor.detener_todos_audios()
+        self._actualizar_ui_volumen()
         self.page.update()
 
     def _on_colocar_objetivo_manual(self, x_norm: float, y_norm: float):
@@ -514,4 +553,3 @@ class RadarSonoro(ActividadBase):
         self.panel_radar.mostrar_objetivo = bool(self.chk_mostrar_objetivo.value)
         self.panel_radar.refrescar_geometria_reticula()
         self.page.update()
-

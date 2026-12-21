@@ -4,9 +4,10 @@ Motor Espacial Multi-Objetivo y Paisaje Sonoro (ui/actividades/radar_sonoro/rada
 Gestiona hasta `MAX_OBJETIVOS` (6) puntos sonoros persistentes en el espacio calibrado:
 - Cada objetivo puede tener un archivo de audio (`.wav`, `.mp3`, `.ogg`) o un preset MIDI
   configurable (nota individual o acorde armónico).
+- Control de volumen maestro (`volumen_maestro` de 0.0 a 1.0 y `silenciado`) que regula en
+  tiempo real tanto los canales de audio grabados como la velocidad de las notas MIDI.
 - Silencio absoluto cuando no hay nodos sembrados o fuera del halo de audición (`radio_audicion`).
-- Al descubrir un punto sonoro no se dispara ningún acorde intrusivo para respetar la escucha
-  del audio o nota que el paciente acaba de encontrar.
+- Al descubrir un punto sonoro no se dispara ningún acorde intrusivo para respetar la escucha.
 """
 
 import math
@@ -29,7 +30,6 @@ class MotorRadarSonoro:
     PALETA_NODOS = ("#38BDF8", "#FBBF24", "#A78BFA", "#F472B6", "#34D399", "#FB923C")
     PENTATONICA = (0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24)
 
-    # Catálogo de notas y acordes MIDI disponibles para los nodos del radar
     PRESETS_MIDI = {
         "C4": ("Do4 (261 Hz)", (60,)),
         "D4": ("Re4 (293 Hz)", (62,)),
@@ -53,6 +53,9 @@ class MotorRadarSonoro:
         self.factor_amplitud = 0.85
         self.radio_captura = 0.16
 
+        self.volumen_maestro = 0.85
+        self.silenciado = False
+
         self.objetivos: list[dict] = []
         self.id_seleccionado: int | None = None
         self.objetivos_encontrados = 0
@@ -60,6 +63,13 @@ class MotorRadarSonoro:
         self._mixer_listo = False
 
         self.agregar_objetivo(x=0.0, y=0.45, preset_midi="C4")
+
+    @property
+    def factor_volumen_efectivo(self) -> float:
+        """Devuelve el multiplicador real de volumen (0.0 si está silenciado)."""
+        if self.silenciado:
+            return 0.0
+        return max(0.0, min(1.0, self.volumen_maestro))
 
     def _asegurar_mixer(self) -> bool:
         """Inicializa `pygame.mixer` con 16 canales simultáneos bajo demanda."""
@@ -74,7 +84,6 @@ class MotorRadarSonoro:
         except Exception:
             self._mixer_listo = False
             return False
-
     @property
     def radio_audicion(self) -> float:
         """Radio espacial alrededor de cada nodo donde el audio o MIDI empieza a sonar."""
@@ -195,11 +204,7 @@ class MotorRadarSonoro:
         self._siguiente_id = 1
 
     def gestionar_clic_lienzo(self, x_norm: float, y_norm: float):
-        """
-        Gestiona el clic en el radar sin crear nodos accidentales:
-        - Si hace clic encima de un nodo existente, lo selecciona.
-        - Si hace clic en cualquier otra zona, mueve allí el nodo seleccionado.
-        """
+        """Selecciona un nodo existente si se pulsa sobre él, o mueve el nodo seleccionado."""
         if not self.objetivos:
             return
 
@@ -230,13 +235,8 @@ class MotorRadarSonoro:
         nx = random.uniform(-self.limite_x, self.limite_x) if self.limite_x > 0 else 0.0
         ny = random.uniform(-self.limite_y, self.limite_y) if self.limite_y > 0 else 0.0
         return nx, ny
-
     def evaluar_espacio(self, cursor_x: float, cursor_y: float, busqueda_activa: bool) -> dict:
-        """
-        Evalúa la posición de la muñeca frente a TODOS los objetivos sembrados:
-        - Silencio absoluto si no hay objetivos o si `dist >= radio_audicion`.
-        - Entrada suave al cruzar `radio_audicion` hasta volumen 1.0 dentro de `radio_captura`.
-        """
+        """Evalúa la posición de la muñeca frente a todos los objetivos sembrados."""
         if not self.objetivos:
             return {
                 "objetivo_cercano": None,
@@ -252,6 +252,7 @@ class MotorRadarSonoro:
 
         r_aud = self.radio_audicion
         r_cap = self.radio_captura
+        vol_master = self.factor_volumen_efectivo
         dist_global = max(0.35, math.hypot(max(0.2, self.limite_x * 2), max(0.2, self.limite_y * 2)))
 
         mejor_obj = None
@@ -271,7 +272,7 @@ class MotorRadarSonoro:
                 tramo = (r_aud - dist) / max(0.05, r_aud - r_cap)
                 ganancia_local = max(0.0, min(1.0, tramo ** 1.6))
 
-            self._modular_audio_objetivo(obj, busqueda_activa, ganancia_local)
+            self._modular_audio_objetivo(obj, busqueda_activa, ganancia_local * vol_master)
 
             if dist < mejor_dist:
                 mejor_dist = dist
@@ -348,10 +349,7 @@ class MotorRadarSonoro:
             self._detener_canal_objetivo(obj)
 
     def registrar_descubrimiento(self, obj: dict):
-        """
-        Marca un objetivo como descubierto sin moverlo ni disparar acordes de recompensa
-        que puedan interrumpir la escucha del audio o nota descubierta.
-        """
+        """Marca un objetivo como descubierto sin disparar acordes intrusivos."""
         if obj is None:
             return
         if not obj["descubierto"]:
@@ -360,15 +358,13 @@ class MotorRadarSonoro:
         obj["capturas"] += 1
 
     def emitir_pulso_detector(self, obj_cercano: dict | None, ganancia_local: float):
-        """
-        Emite la nota o acorde MIDI configurado en el nodo cercano cuando el cursor
-        entra en su halo de audición, modulando la velocidad (intensidad) según la cercanía.
-        """
-        if obj_cercano is None or obj_cercano.get("sonido") is not None:
+        """Emite la nota o acorde MIDI configurado en el nodo cercano dentro del halo."""
+        vol_master = self.factor_volumen_efectivo
+        if vol_master <= 0.0 or obj_cercano is None or obj_cercano.get("sonido") is not None:
             return
         if self.midi and self.midi.conectado:
             notas = obj_cercano.get("notas_midi", (60,))
-            vel = int(35 + max(0.0, min(1.0, ganancia_local)) * 85)
+            vel_base = 35 + max(0.0, min(1.0, ganancia_local)) * 85
+            vel = max(1, min(127, int(vel_base * vol_master)))
             dur = 0.14 if len(notas) > 1 else 0.10
             self.midi.tocar_notas(notas, velocidad=vel, duracion=dur)
-

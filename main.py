@@ -28,7 +28,7 @@ def main(page: ft.Page):
     page.scroll = ft.ScrollMode.ADAPTIVE
 
     page.window.width = 1320
-    page.window.height = 880
+    page.window.height = 950
     page.window.min_width = 1220
     page.window.min_height = 820
 
