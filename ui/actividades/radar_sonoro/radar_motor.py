@@ -2,10 +2,11 @@
 Motor Espacial Multi-Objetivo y Paisaje Sonoro (ui/actividades/radar_sonoro/radar_motor.py).
 
 Gestiona hasta `MAX_OBJETIVOS` (6) puntos sonoros persistentes en el espacio calibrado:
-- Cada objetivo tiene su propio archivo de audio (`.wav`, `.mp3`, `.ogg`) o nota MIDI.
-- Silencio absoluto cuando no hay nodos sembrados o cuando el cursor está fuera del
-  halo de audición (`radio_audicion`).
-- Los objetivos permanecen fijos tras ser descubiertos y se pueden seleccionar para moverlos.
+- Cada objetivo puede tener un archivo de audio (`.wav`, `.mp3`, `.ogg`) o un preset MIDI
+  configurable (nota individual o acorde armónico).
+- Silencio absoluto cuando no hay nodos sembrados o fuera del halo de audición (`radio_audicion`).
+- Al descubrir un punto sonoro no se dispara ningún acorde intrusivo para respetar la escucha
+  del audio o nota que el paciente acaba de encontrar.
 """
 
 import math
@@ -22,11 +23,26 @@ except ImportError:
 
 
 class MotorRadarSonoro:
-    """Motor de cálculo espacial adaptativo multi-objetivo con mezcla de audio por proximidad."""
+    """Motor de cálculo espacial adaptativo multi-objetivo con mezcla de audio y presets MIDI."""
 
     MAX_OBJETIVOS = 6
     PALETA_NODOS = ("#38BDF8", "#FBBF24", "#A78BFA", "#F472B6", "#34D399", "#FB923C")
     PENTATONICA = (0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24)
+
+    # Catálogo de notas y acordes MIDI disponibles para los nodos del radar
+    PRESETS_MIDI = {
+        "C4": ("Do4 (261 Hz)", (60,)),
+        "D4": ("Re4 (293 Hz)", (62,)),
+        "E4": ("Mi4 (329 Hz)", (64,)),
+        "G4": ("Sol4 (392 Hz)", (67,)),
+        "A4": ("La4 (440 Hz)", (69,)),
+        "C5": ("Do5 Agudo (523 Hz)", (72,)),
+        "G3": ("Sol3 Grave (196 Hz)", (55,)),
+        "MAJ_C": ("Acorde Do Mayor", (60, 64, 67)),
+        "MIN_A": ("Acorde La Menor", (57, 60, 64)),
+        "MAJ_F": ("Acorde Fa Mayor", (53, 57, 60)),
+        "MAJ_G": ("Acorde Sol Mayor", (55, 59, 62)),
+    }
 
     def __init__(self, midi=None):
         """Inicializa el motor multi-objetivo con un primer nodo sonoro por defecto."""
@@ -43,7 +59,7 @@ class MotorRadarSonoro:
         self._siguiente_id = 1
         self._mixer_listo = False
 
-        self.agregar_objetivo(x=0.0, y=0.45)
+        self.agregar_objetivo(x=0.0, y=0.45, preset_midi="C4")
 
     def _asegurar_mixer(self) -> bool:
         """Inicializa `pygame.mixer` con 16 canales simultáneos bajo demanda."""
@@ -58,6 +74,7 @@ class MotorRadarSonoro:
         except Exception:
             self._mixer_listo = False
             return False
+
     @property
     def radio_audicion(self) -> float:
         """Radio espacial alrededor de cada nodo donde el audio o MIDI empieza a sonar."""
@@ -85,7 +102,11 @@ class MotorRadarSonoro:
             obj["y"] = max(-self.limite_y, min(self.limite_y, obj["y"]))
 
     def agregar_objetivo(
-        self, x: float | None = None, y: float | None = None, ruta_audio: str | None = None
+        self,
+        x: float | None = None,
+        y: float | None = None,
+        ruta_audio: str | None = None,
+        preset_midi: str = "C4",
     ) -> tuple[bool, str]:
         """Añade un nuevo punto sonoro fijo dentro del área accesible (máx. `MAX_OBJETIVOS`)."""
         if len(self.objetivos) >= self.MAX_OBJETIVOS:
@@ -98,7 +119,8 @@ class MotorRadarSonoro:
             y = max(-self.limite_y, min(self.limite_y, y))
 
         sonido_pg = None
-        nombre = f"Tono MIDI #{self._siguiente_id}"
+        etiqueta_midi, notas_midi = self.PRESETS_MIDI.get(preset_midi, ("Do4 (261 Hz)", (60,)))
+        nombre = etiqueta_midi.split(" (")[0]
 
         if ruta_audio:
             if not os.path.isfile(ruta_audio):
@@ -112,9 +134,8 @@ class MotorRadarSonoro:
                 return False, f"Error al cargar audio: {err}"
 
         color_nodo = self.PALETA_NODOS[(self._siguiente_id - 1) % len(self.PALETA_NODOS)]
-        nota_base = 60 + self.PENTATONICA[(self._siguiente_id - 1) % len(self.PENTATONICA)]
-
         nuevo_id = self._siguiente_id
+
         self.objetivos.append({
             "id": nuevo_id,
             "x": x,
@@ -127,11 +148,32 @@ class MotorRadarSonoro:
             "descubierto": False,
             "capturas": 0,
             "color": color_nodo,
-            "nota_midi": nota_base,
+            "preset_midi": preset_midi,
+            "notas_midi": notas_midi,
         })
         self.id_seleccionado = nuevo_id
         self._siguiente_id += 1
         return True, f"Añadido: {nombre}"
+
+    def actualizar_preset_midi_nodo(self, id_objetivo: int, preset_midi: str) -> bool:
+        """Cambia la nota o acorde MIDI de un nodo existente si no es un archivo grabado."""
+        if preset_midi not in self.PRESETS_MIDI:
+            return False
+        etiqueta_midi, notas_midi = self.PRESETS_MIDI[preset_midi]
+        for obj in self.objetivos:
+            if obj["id"] == id_objetivo and obj.get("sonido") is None:
+                obj["preset_midi"] = preset_midi
+                obj["notas_midi"] = notas_midi
+                obj["nombre"] = etiqueta_midi.split(" (")[0]
+                return True
+        return False
+
+    def reiniciar_descubiertos(self):
+        """Pone a cero el estado `descubierto` de todos los nodos sin moverlos ni borrarlos."""
+        for obj in self.objetivos:
+            obj["descubierto"] = False
+            obj["capturas"] = 0
+        self.objetivos_encontrados = 0
 
     def eliminar_objetivo(self, id_objetivo: int):
         """Detiene el audio de un nodo concreto y lo elimina del espacio."""
@@ -154,7 +196,7 @@ class MotorRadarSonoro:
 
     def gestionar_clic_lienzo(self, x_norm: float, y_norm: float):
         """
-        Gestiona el clic del musicoterapeuta en el radar sin crear nodos accidentales:
+        Gestiona el clic en el radar sin crear nodos accidentales:
         - Si hace clic encima de un nodo existente, lo selecciona.
         - Si hace clic en cualquier otra zona, mueve allí el nodo seleccionado.
         """
@@ -188,6 +230,7 @@ class MotorRadarSonoro:
         nx = random.uniform(-self.limite_x, self.limite_x) if self.limite_x > 0 else 0.0
         ny = random.uniform(-self.limite_y, self.limite_y) if self.limite_y > 0 else 0.0
         return nx, ny
+
     def evaluar_espacio(self, cursor_x: float, cursor_y: float, busqueda_activa: bool) -> dict:
         """
         Evalúa la posición de la muñeca frente a TODOS los objetivos sembrados:
@@ -201,10 +244,10 @@ class MotorRadarSonoro:
                 "proximidad": 0.0,
                 "en_diana": False,
                 "en_zona_audicion": False,
+                "ganancia_cercana": 0.0,
                 "intervalo_pulso_s": 1.1,
                 "rgb": (56, 189, 248),
                 "color_hex": "#38BDF8",
-                "nota_midi": 60,
             }
 
         r_aud = self.radio_audicion
@@ -213,6 +256,7 @@ class MotorRadarSonoro:
 
         mejor_obj = None
         mejor_dist = 999.0
+        mejor_ganancia = 0.0
 
         for obj in self.objetivos:
             dx = (cursor_x - obj["x"]) if self.modo_espacio != "1D_VERTICAL" else 0.0
@@ -232,6 +276,7 @@ class MotorRadarSonoro:
             if dist < mejor_dist:
                 mejor_dist = dist
                 mejor_obj = obj
+                mejor_ganancia = ganancia_local
 
         proximidad = max(0.0, min(1.0, 1.0 - (mejor_dist / dist_global)))
         en_diana = mejor_dist <= r_cap
@@ -248,19 +293,16 @@ class MotorRadarSonoro:
             rgb = (52, 211, 153)
             color_hex = "#34D399"
 
-        idx_nota = min(len(self.PENTATONICA) - 1, int(proximidad * len(self.PENTATONICA)))
-        nota_midi = 60 + self.PENTATONICA[idx_nota]
-
         return {
             "objetivo_cercano": mejor_obj,
             "distancia": mejor_dist,
             "proximidad": proximidad,
             "en_diana": en_diana,
             "en_zona_audicion": en_zona_audicion,
+            "ganancia_cercana": mejor_ganancia,
             "intervalo_pulso_s": intervalo_pulso_s,
             "rgb": rgb,
             "color_hex": color_hex,
-            "nota_midi": nota_midi,
         }
 
     def _modular_audio_objetivo(self, obj: dict, activo: bool, ganancia_objetivo: float):
@@ -306,7 +348,10 @@ class MotorRadarSonoro:
             self._detener_canal_objetivo(obj)
 
     def registrar_descubrimiento(self, obj: dict):
-        """Marca un objetivo como descubierto sin moverlo ni eliminarlo del espacio."""
+        """
+        Marca un objetivo como descubierto sin moverlo ni disparar acordes de recompensa
+        que puedan interrumpir la escucha del audio o nota descubierta.
+        """
         if obj is None:
             return
         if not obj["descubierto"]:
@@ -314,17 +359,16 @@ class MotorRadarSonoro:
             self.objetivos_encontrados += 1
         obj["capturas"] += 1
 
-        if self.midi and self.midi.conectado:
-            self.midi.tocar_notas((60, 64, 67, 72), velocidad=110, duracion=0.40)
-
-    def emitir_pulso_detector(self, obj_cercano: dict | None, nota_midi: int, proximidad: float):
+    def emitir_pulso_detector(self, obj_cercano: dict | None, ganancia_local: float):
         """
-        Emite un pulso MIDI breve ÚNICAMENTE cuando:
-        1. Existe un nodo cercano (`obj_cercano is not None`) que es de tipo MIDI (`sonido is None`).
-        2. El cursor está dentro de su halo de audición (`distancia < radio_audicion`).
+        Emite la nota o acorde MIDI configurado en el nodo cercano cuando el cursor
+        entra en su halo de audición, modulando la velocidad (intensidad) según la cercanía.
         """
         if obj_cercano is None or obj_cercano.get("sonido") is not None:
             return
         if self.midi and self.midi.conectado:
-            vel = int(45 + proximidad * 80)
-            self.midi.tocar_notas((nota_midi,), velocidad=vel, duracion=0.09)
+            notas = obj_cercano.get("notas_midi", (60,))
+            vel = int(35 + max(0.0, min(1.0, ganancia_local)) * 85)
+            dur = 0.14 if len(notas) > 1 else 0.10
+            self.midi.tocar_notas(notas, velocidad=vel, duracion=dur)
+

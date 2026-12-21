@@ -3,10 +3,10 @@ Actividad 4: Radar Sonoro Multi-Objetivo (ui/actividades/radar_sonoro/radar_sono
 
 Orquestador clínico que conecta:
 - `MotorRadarSonoro`: gestión de hasta `MAX_OBJETIVOS` (6) puntos sonoros persistentes,
-  umbral local de audición (silencio lejos, aparición suave al acercarse y fade-out al salir)
-  y selección/desplazamiento de nodos sin crear puntos accidentales.
+  selector de nota o acorde MIDI por nodo, umbral local de audición y descubrimiento limpio
+  sin acorde de recompensa intrusivo.
 - `PanelRadarSonoro`: lienzo interactivo que diferencia audios grabados frente a notas MIDI
-  y actualiza en vivo el radio de captura y el halo de audición al mover el slider.
+  y actualiza en vivo el radio de captura y el halo de audición.
 - Guía háptica y LED en la pulsera activa siempre que haya objetivos que buscar.
 """
 
@@ -32,7 +32,7 @@ class RadarSonoro(ActividadBase):
     icono = ft.Icons.RADAR
 
     def __init__(self, page: ft.Page, cinematica, ble, midi=None):
-        """Inicializa los controles clínicos, la lista de nodos (máx. 6) y el radar."""
+        """Inicializa los controles clínicos, el selector MIDI, la lista de nodos y el radar."""
         super().__init__(page, cinematica, ble, midi)
         self.motor = MotorRadarSonoro(midi=midi)
         self.panel_radar = PanelRadarSonoro(
@@ -56,32 +56,47 @@ class RadarSonoro(ActividadBase):
         )
 
         self.btn_iniciar = ft.FilledButton(
-            "INICIAR BÚSQUEDA", icon=ft.Icons.PLAY_ARROW, height=46, expand=True, disabled=True,
+            "INICIAR BÚSQUEDA", icon=ft.Icons.PLAY_ARROW, height=44, expand=True, disabled=True,
             style=ft.ButtonStyle(bgcolor=BG_SUBCARD, color=TEXT_MUTED, shape=ft.RoundedRectangleBorder(radius=10)),
             on_click=self._on_toggle_busqueda
         )
         self.btn_adaptar_rango = ft.OutlinedButton(
-            "Adaptar Rango", icon=ft.Icons.FIT_SCREEN, height=42, disabled=True,
+            "Adaptar Rango", icon=ft.Icons.FIT_SCREEN, height=40, disabled=True,
             style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=10)),
             on_click=self._on_adaptar_rango
         )
 
+        # Selector de nota o acorde MIDI (aplica al crear un nodo MIDI o al modificar el seleccionado)
+        self.dd_preset_midi = ft.Dropdown(
+            label="Nota / Acorde MIDI", expand=True, disabled=True, border=borde_dd, text_size=12,
+            value="C4",
+            options=[
+                ft.dropdown.Option(key=k, text=etiqueta)
+                for k, (etiqueta, _) in self.motor.PRESETS_MIDI.items()
+            ],
+            on_select=self._on_cambiar_preset_midi,
+        )
+        self.btn_agregar_midi = ft.OutlinedButton(
+            "Añadir MIDI", icon=ft.Icons.MUSIC_NOTE, height=40, disabled=True,
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=10)),
+            on_click=self._on_agregar_nodo_midi
+        )
+
         self.btn_cargar_audios = ft.OutlinedButton(
-            "Añadir Audio(s)", icon=ft.Icons.GRAPHIC_EQ, height=40, expand=True, disabled=True,
+            "Añadir Audio(s)", icon=ft.Icons.GRAPHIC_EQ, height=38, expand=True, disabled=True,
             style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=10)),
             on_click=self._on_seleccionar_audios
         )
-        self.btn_agregar_midi = ft.OutlinedButton(
-            "Añadir MIDI", icon=ft.Icons.MUSIC_NOTE, height=40, expand=True, disabled=True,
-            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=10)),
-            on_click=self._on_agregar_nodo_midi
+        self.btn_reiniciar_desc = ft.IconButton(
+            icon=ft.Icons.REFRESH, tooltip="Reiniciar descubiertos (mantener mapa)", disabled=True,
+            on_click=self._on_reiniciar_descubiertos
         )
         self.btn_vaciar_nodos = ft.IconButton(
             icon=ft.Icons.DELETE_SWEEP, tooltip="Eliminar todos los puntos sonoros", disabled=True,
             on_click=self._on_vaciar_nodos
         )
 
-        self.lista_nodos_ui = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, height=96)
+        self.lista_nodos_ui = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, height=88)
         self.panel_lista_nodos = ft.Container(
             padding=8,
             border_radius=8,
@@ -91,7 +106,7 @@ class RadarSonoro(ActividadBase):
         )
 
         self.dd_modo_espacio = ft.Dropdown(
-            label="Geometría del espacio", expand=True, disabled=True, border=borde_dd, text_size=13,
+            label="Geometría del espacio", expand=True, disabled=True, border=borde_dd, text_size=12,
             value=self.motor.modo_espacio,
             options=[
                 ft.dropdown.Option(key="2D", text="Plano 2D (Horizontal + Vertical)"),
@@ -101,7 +116,7 @@ class RadarSonoro(ActividadBase):
             on_select=self._on_cambiar_modo_espacio
         )
         self.dd_efecto_haptico = ft.Dropdown(
-            label="Pulso háptico guía", expand=True, disabled=True, border=borde_dd, text_size=13,
+            label="Pulso háptico guía", expand=True, disabled=True, border=borde_dd, text_size=12,
             value="4",
             options=[ft.dropdown.Option(key="0", text="Sin vibración (Solo Luz + Audio)")] + [
                 ft.dropdown.Option(key=k, text=txt) for k, txt in EFECTOS_HAPTICOS
@@ -132,6 +147,7 @@ class RadarSonoro(ActividadBase):
             label="Guiar con color LED en pulsera (Azul frío -> Ámbar -> Verde)",
             value=True, disabled=True
         )
+
     def construir(self) -> ft.Row:
         """Adapta la retícula al rango calibrado del paciente y construye la vista."""
         self.motor.adaptar_reticula_a_paciente(self.cinematica)
@@ -142,7 +158,7 @@ class RadarSonoro(ActividadBase):
         panel_izquierdo = ft.Container(
             expand=1, padding=16, border_radius=16, bgcolor=BG_CARD, border=ft.Border.all(1, BORDER_SUBTLE),
             content=ft.Column(
-                spacing=8,
+                spacing=7,
                 controls=[
                     ft.Row(
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
@@ -150,9 +166,10 @@ class RadarSonoro(ActividadBase):
                     ),
                     ft.Row(controls=[self.btn_iniciar, self.btn_adaptar_rango], spacing=8),
                     ft.Divider(color=BORDER_SUBTLE, height=4),
+                    ft.Row(controls=[self.dd_preset_midi, self.btn_agregar_midi], spacing=6),
                     ft.Row(
-                        controls=[self.btn_cargar_audios, self.btn_agregar_midi, self.btn_vaciar_nodos],
-                        spacing=6,
+                        controls=[self.btn_cargar_audios, self.btn_reiniciar_desc, self.btn_vaciar_nodos],
+                        spacing=4,
                     ),
                     self.panel_lista_nodos,
                     ft.Row(controls=[self.dd_modo_espacio, self.dd_efecto_haptico], spacing=8),
@@ -170,10 +187,7 @@ class RadarSonoro(ActividadBase):
         )
 
     def _refrescar_lista_nodos(self):
-        """
-        Actualiza la lista visual de nodos sembrados (permite pulsar en un elemento para
-        seleccionarlo y moverlo en el radar) y actualiza el contador `X / 6`.
-        """
+        """Actualiza la lista visual de nodos sembrados y sincroniza el selector de nota MIDI."""
         total = len(self.motor.objetivos)
         max_obj = self.motor.MAX_OBJETIVOS
         lleno = total >= max_obj
@@ -186,11 +200,16 @@ class RadarSonoro(ActividadBase):
         self.btn_cargar_audios.disabled = (not self.conectado) or lleno
         self.btn_agregar_midi.disabled = (not self.conectado) or lleno
 
+        # Sincronizar dropdown MIDI si el nodo seleccionado es de tipo MIDI
+        nodo_sel = next((o for o in self.motor.objetivos if o["id"] == self.motor.id_seleccionado), None)
+        if nodo_sel is not None and nodo_sel.get("sonido") is None:
+            self.dd_preset_midi.value = nodo_sel.get("preset_midi", "C4")
+
         filas = []
         if not self.motor.objetivos:
             filas.append(
                 ft.Text(
-                    f"Sin puntos sonoros (máx. {max_obj}). Pulsa 'Añadir Audio(s)' o 'Añadir MIDI'.",
+                    f"Sin puntos sonoros (máx. {max_obj}). Elige nota/acorde MIDI o añade audios.",
                     size=11, color=TEXT_MUTED, italic=True
                 )
             )
@@ -245,7 +264,8 @@ class RadarSonoro(ActividadBase):
         deshabilitado = not estado
 
         for ctrl in (
-            self.btn_iniciar, self.btn_adaptar_rango, self.btn_vaciar_nodos,
+            self.btn_iniciar, self.btn_adaptar_rango, self.dd_preset_midi,
+            self.btn_reiniciar_desc, self.btn_vaciar_nodos,
             self.dd_modo_espacio, self.dd_efecto_haptico, self.slider_amplitud,
             self.slider_tolerancia, self.chk_mostrar_objetivo, self.chk_led_guia
         ):
@@ -293,13 +313,13 @@ class RadarSonoro(ActividadBase):
             bgcolor=ACCENT_AMBER if activo else ACCENT_GREEN,
             color="#0D1117", shape=ft.RoundedRectangleBorder(radius=10)
         )
+
     def actualizar_cursor(self):
         """
         Bucle de evaluación espacial en tiempo real (~30 Hz):
-        - Si no hay ningún objetivo que buscar (`obj_cercano is None`), mantiene silencio
-          y sin vibración.
+        - Si no hay objetivos que buscar, mantiene silencio y sin vibración.
         - Si hay objetivos sembrados, emite el pulso háptico guía en todo el espacio y activa
-          el audio (archivo grabado o nota MIDI) cuando se entra en el halo de audición.
+          el audio o preset MIDI al entrar en el halo de audición (`en_zona_audicion`).
         """
         if not self.conectado:
             return
@@ -320,10 +340,9 @@ class RadarSonoro(ActividadBase):
             return
 
         ahora = time.monotonic()
-        prox = eval_data["proximidad"]
         rgb = eval_data["rgb"]
 
-        # 1. Comprobar permanencia dentro del blanco para marcar descubrimiento
+        # 1. Comprobar permanencia dentro del blanco para marcar descubrimiento (sin acorde intrusivo)
         progreso_captura = 0.0
         if eval_data["en_diana"]:
             id_obj = obj_cercano["id"]
@@ -342,12 +361,11 @@ class RadarSonoro(ActividadBase):
             self._inicio_en_diana = 0.0
             self._id_en_captura = None
 
-        # 2. Pulso háptico guía en todo el espacio cuando hay un objeto que buscar;
-        #    el pulso sonoro MIDI solo suena dentro del halo de audición (`en_zona_audicion`)
+        # 2. Pulso háptico guía en todo el espacio; nota/acorde MIDI dentro del halo de audición
         if (ahora - self._ultimo_pulso_ts) >= eval_data["intervalo_pulso_s"]:
             self._ultimo_pulso_ts = ahora
             if eval_data.get("en_zona_audicion"):
-                self.motor.emitir_pulso_detector(obj_cercano, eval_data["nota_midi"], prox)
+                self.motor.emitir_pulso_detector(obj_cercano, eval_data.get("ganancia_cercana", 0.5))
             efecto = int(self.dd_efecto_haptico.value or 0)
             if efecto > 0 and self.ble:
                 r_led, g_led, b_led = rgb if self.chk_led_guia.value else (52, 211, 153)
@@ -390,13 +408,22 @@ class RadarSonoro(ActividadBase):
         self.page.update()
 
     def _on_seleccionar_nodo_lista(self, id_objetivo: int):
-        """Selecciona un nodo desde la lista lateral para moverlo con un clic en el radar."""
+        """Selecciona un nodo desde la lista lateral para moverlo o cambiar su nota MIDI."""
         if not self.conectado:
             return
         self.motor.id_seleccionado = id_objetivo
         self._refrescar_lista_nodos()
         self.panel_radar.refrescar_geometria_reticula()
         self.page.update()
+
+    def _on_cambiar_preset_midi(self, e):
+        """Actualiza la nota/acorde MIDI del nodo seleccionado si es un nodo de tipo MIDI."""
+        preset = e.control.value or str(e.data or "C4")
+        if self.motor.id_seleccionado is not None:
+            if self.motor.actualizar_preset_midi_nodo(self.motor.id_seleccionado, preset):
+                self._refrescar_lista_nodos()
+                self.panel_radar.refrescar_geometria_reticula()
+                self.page.update()
 
     async def _on_seleccionar_audios(self, e):
         """Permite seleccionar archivos de audio hasta completar el cupo `MAX_OBJETIVOS` (6)."""
@@ -424,8 +451,16 @@ class RadarSonoro(ActividadBase):
             self.page.update()
 
     def _on_agregar_nodo_midi(self, e):
-        """Siembra un nuevo nodo de síntesis MIDI si no se ha alcanzado `MAX_OBJETIVOS` (6)."""
-        self.motor.agregar_objetivo(ruta_audio=None)
+        """Siembra un nuevo nodo con la nota o acorde MIDI elegido en el desplegable."""
+        preset = self.dd_preset_midi.value or "C4"
+        self.motor.agregar_objetivo(ruta_audio=None, preset_midi=preset)
+        self._refrescar_lista_nodos()
+        self.panel_radar.refrescar_geometria_reticula()
+        self.page.update()
+
+    def _on_reiniciar_descubiertos(self, e):
+        """Pone a cero los descubiertos manteniendo los audios y posiciones actuales."""
+        self.motor.reiniciar_descubiertos()
         self._refrescar_lista_nodos()
         self.panel_radar.refrescar_geometria_reticula()
         self.page.update()
@@ -479,3 +514,4 @@ class RadarSonoro(ActividadBase):
         self.panel_radar.mostrar_objetivo = bool(self.chk_mostrar_objetivo.value)
         self.panel_radar.refrescar_geometria_reticula()
         self.page.update()
+
