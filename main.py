@@ -2,6 +2,11 @@
 main.py
 -------
 Punto de entrada principal de la aplicación de escritorio 'Pulsera Musicoterapia'.
+
+Inicializa la interfaz gráfica en Flet, los gestores de comunicación Bluetooth Low Energy
+(BLE) y salida MIDI, el procesador cinemático de 6 grados de libertad, el registrador
+clínico automático de sesiones y coordina la navegación entre las vistas principales
+('Calibración', 'Actividades' e 'Historial').
 """
 
 import asyncio
@@ -11,16 +16,24 @@ import flet as ft
 from core.ble_manager import GestorBLE
 from core.cinematica import ProcesadorCinematico
 from core.motor_midi import GestorMIDI
+from core.registro_clinico import RegistradorClinico
 from models.telemetria import DatosPulsera
 from config import ESCALA_ACCEL_DEFECTO, ESCALA_GYRO_DEFECTO, NOMBRE_DISPOSITIVO
 from ui.theme import BG_APP, BG_CARD, BORDER_SUBTLE
 from ui.cabecera_global import CabeceraGlobal
 from ui.monitor_view import VistaCalibracion
 from ui.actividades_view import VistaActividades
+from ui.historial_view import VistaHistorial
 
 
 def main(page: ft.Page):
-    """Inicializa la ventana, los gestores de hardware y las vistas de la aplicación."""
+    """
+    Inicializa la ventana principal, los gestores de hardware, el registro clínico
+    automático y el enrutamiento entre vistas de la aplicación.
+
+    Args:
+        page (ft.Page): Instancia de ventana principal proporcionada por Flet.
+    """
     page.title = "Pulsera Musicoterapia"
     page.theme_mode = ft.ThemeMode.DARK
     page.bgcolor = BG_APP
@@ -34,6 +47,7 @@ def main(page: ft.Page):
 
     cinematica = ProcesadorCinematico()
     midi = GestorMIDI()
+    registrador = RegistradorClinico()
 
     vista_actual = "calibracion"
     contenedor_cuerpo = ft.Container(expand=True)
@@ -43,12 +57,13 @@ def main(page: ft.Page):
         expand=True,
         border_color=BORDER_SUBTLE,
         text_size=13,
-        options=[]
+        options=[],
     )
     btn_scan = ft.OutlinedButton("Buscar Pulsera", icon=ft.Icons.BLUETOOTH_SEARCHING)
     btn_conn = ft.FilledButton("Conectar", icon=ft.Icons.LINK, disabled=True)
 
     def on_estado_ble(conectado: bool, msg: str):
+        """Propaga los cambios de conexión BLE a la cabecera, vistas y botón de enlace."""
         cabecera.actualizar_estado_ble(conectado)
         vista_calibracion.set_conectado(conectado)
         vista_actividades.set_conectado(conectado)
@@ -56,12 +71,13 @@ def main(page: ft.Page):
         page.update()
 
     def on_datos_ble(d: DatosPulsera):
+        """Procesa cada paquete de telemetría (~50 Hz) y actualiza batería y vista activa."""
         try:
             cinematica.actualizar(d, ESCALA_ACCEL_DEFECTO, ESCALA_GYRO_DEFECTO)
             cabecera.actualizar_bateria(d.porcentaje_bateria(), d.cargando)
             if vista_actual == "calibracion":
                 vista_calibracion.actualizar_cursor()
-            else:
+            elif vista_actual == "juegos":
                 vista_actividades.actualizar_cursor()
             page.update()
         except Exception as err:
@@ -70,6 +86,9 @@ def main(page: ft.Page):
     ble = GestorBLE(on_datos_ble, on_estado_ble)
 
     def limpieza_al_salir():
+        """Guarda cualquier sesión clínica abierta y libera puertos MIDI/BLE al cerrar."""
+        if registrador.sesion_activa:
+            registrador.finalizar_y_guardar()
         midi.desconectar()
         if ble.conectado and ble.cliente:
             try:
@@ -81,34 +100,50 @@ def main(page: ft.Page):
 
     atexit.register(limpieza_al_salir)
     def al_cambiar_perfil(nombre: str):
+        """Sincroniza calibración o historial cuando cambia el paciente seleccionado."""
         vista_calibracion.sincronizar_desde_perfil(nombre)
+        if vista_actual == "historial":
+            contenedor_cuerpo.content = vista_historial.construir(cabecera.paciente_actual)
 
     def al_cambiar_vista(nueva_vista: str):
+        """Alterna entre 'calibracion', 'juegos' e 'historial' deteniendo actividades previas."""
         nonlocal vista_actual
         vista_actual = nueva_vista
         if nueva_vista == "calibracion":
             page.run_task(vista_actividades.detener_todo)
             contenedor_cuerpo.content = vista_calibracion.construir()
-        else:
+        elif nueva_vista == "juegos":
             contenedor_cuerpo.content = vista_actividades.construir()
+        elif nueva_vista == "historial":
+            page.run_task(vista_actividades.detener_todo)
+            contenedor_cuerpo.content = vista_historial.construir(cabecera.paciente_actual)
         page.update()
 
     cabecera = CabeceraGlobal(page, cinematica, al_cambiar_perfil, al_cambiar_vista)
     vista_calibracion = VistaCalibracion(page, cinematica, cabecera, ble, midi)
-    vista_actividades = VistaActividades(page, cinematica, ble, midi)
+    vista_actividades = VistaActividades(
+        page,
+        cinematica,
+        ble,
+        midi,
+        registrador=registrador,
+        obtener_paciente=lambda: cabecera.paciente_actual,
+    )
+    vista_historial = VistaHistorial(page, registrador)
 
     def on_teclado(e: ft.KeyboardEvent):
+        """Atajo global de teclado: barra espaciadora tara postura (salvo que la actividad la use)."""
         es_espacio = (e.key == " " or str(e.key).lower() == "space")
-        if vista_actual != "calibracion" and vista_actividades.on_tecla(e.key):
+        if vista_actual == "juegos" and vista_actividades.on_tecla(e.key):
             return
         if es_espacio:
             cinematica.tarar_postura()
             page.update()
-   
-   
+
     page.on_keyboard_event = on_teclado
 
     async def escanear(e):
+        """Escanea dispositivos BLE cercanos y preselecciona la pulsera si está disponible."""
         print("[UI] Escaneando BLE...")
         btn_scan.disabled = True
         page.update()
@@ -128,6 +163,7 @@ def main(page: ft.Page):
         page.update()
 
     async def conectar(e):
+        """Conecta o desconecta la pulsera BLE seleccionada, apagando estímulos al salir."""
         if ble.conectado:
             await vista_actividades.detener_todo()
             await ble.enviar_comando_control(cmd=0x00, efecto=0, bpm=0, r=0, g=0, b=0)
@@ -143,7 +179,7 @@ def main(page: ft.Page):
         border_radius=12,
         bgcolor=BG_CARD,
         border=ft.Border.all(1, BORDER_SUBTLE),
-        content=ft.Row(controls=[dd_ble, btn_scan, btn_conn], spacing=12)
+        content=ft.Row(controls=[dd_ble, btn_scan, btn_conn], spacing=12),
     )
 
     midi.autoconectar_loopmidi()
@@ -152,7 +188,7 @@ def main(page: ft.Page):
     page.add(
         ft.Column(
             controls=[cabecera.construir(), barra_ble, contenedor_cuerpo],
-            spacing=10
+            spacing=10,
         )
     )
     page.update()

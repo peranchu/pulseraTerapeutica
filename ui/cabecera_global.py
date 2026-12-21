@@ -1,3 +1,12 @@
+"""
+Cabecera global de la aplicación (ui/cabecera_global.py).
+
+Gestiona la navegación entre las pestañas principales ('Calibración', 'Actividades'
+e 'Historial'), la selección y borrado de perfiles de pacientes, el indicador de
+batería filtrada de la pulsera y el distintivo de estado de conexión BLE alineados
+en una única barra superior.
+"""
+
 import flet as ft
 from core.perfiles import GestorPerfiles
 
@@ -10,8 +19,12 @@ ACCENT_GREEN  = "#34D399"
 ACCENT_RED    = "#F87171"
 TEXT_MUTED    = "#8B949E"
 
+
 class CabeceraGlobal:
+    """Barra superior persistente con navegación a la izquierda y estado a la derecha."""
+
     def __init__(self, page: ft.Page, cinematica, al_cambiar_perfil=None, al_cambiar_vista=None):
+        """Inicializa controles de navegación, selector de perfiles y estado BLE."""
         self.page = page
         self.cinematica = cinematica
         self.al_cambiar_perfil = al_cambiar_perfil
@@ -22,13 +35,13 @@ class CabeceraGlobal:
 
         self.dd_perfiles = ft.Dropdown(
             label="Paciente activo",
-            width=200,
+            width=185,
             height=42,
             border_color=BORDER_SUBTLE,
             text_size=13,
             content_padding=ft.Padding.symmetric(horizontal=10, vertical=4),
             options=[ft.dropdown.Option(p) for p in GestorPerfiles.listar()],
-            on_select=self._on_perfil_seleccionado
+            on_select=self._on_perfil_seleccionado,
         )
 
         self.btn_borrar_perfil = ft.IconButton(
@@ -37,16 +50,29 @@ class CabeceraGlobal:
             icon_size=20,
             tooltip="Eliminar perfil seleccionado",
             disabled=True,
-            on_click=self._confirmar_borrado
+            on_click=self._confirmar_borrado,
         )
 
         self.tabs_navegacion = ft.SegmentedButton(
             selected=["calibracion"],
             on_change=self._on_vista_cambiada,
             segments=[
-                ft.Segment(value="calibracion", label=ft.Text("Calibración"), icon=ft.Icon(ft.Icons.TUNE, size=16)),
-                ft.Segment(value="juegos", label=ft.Text("Actividades"), icon=ft.Icon(ft.Icons.MUSIC_NOTE, size=16)),
-            ]
+                ft.Segment(
+                    value="calibracion",
+                    label=ft.Text("Calibración"),
+                    icon=ft.Icon(ft.Icons.TUNE, size=16),
+                ),
+                ft.Segment(
+                    value="juegos",
+                    label=ft.Text("Actividades"),
+                    icon=ft.Icon(ft.Icons.MUSIC_NOTE, size=16),
+                ),
+                ft.Segment(
+                    value="historial",
+                    label=ft.Text("Historial"),
+                    icon=ft.Icon(ft.Icons.ASSESSMENT, size=16),
+                ),
+            ],
         )
 
         self.txt_bateria = ft.Text("--%", size=13, weight=ft.FontWeight.BOLD, font_family="Consolas")
@@ -65,44 +91,67 @@ class CabeceraGlobal:
                     padding=2,
                     border_radius=3,
                     border=ft.Border.all(1.5, TEXT_MUTED),
-                    content=ft.Row(controls=self.barras_bat, spacing=2, tight=True)
+                    content=ft.Row(controls=self.barras_bat, spacing=2, tight=True),
                 ),
-                ft.Container(width=2, height=6, border_radius=1, bgcolor=TEXT_MUTED)
-            ]
+                ft.Container(width=2, height=6, border_radius=1, bgcolor=TEXT_MUTED),
+            ],
         )
 
         self.badge_estado = ft.Container(
             padding=ft.Padding.symmetric(horizontal=10, vertical=6),
-            border_radius=20, bgcolor="#21262D",
-            content=ft.Row([
-                ft.Icon(ft.Icons.CIRCLE, size=10, color=TEXT_MUTED),
-                ft.Text("Desconectado", size=12, weight=ft.FontWeight.W_600, color=TEXT_MUTED)
-            ], spacing=6, tight=True)
+            border_radius=20,
+            bgcolor="#21262D",
+            content=ft.Row(
+                [
+                    ft.Icon(ft.Icons.CIRCLE, size=10, color=TEXT_MUTED),
+                    ft.Text("Desconectado", size=12, weight=ft.FontWeight.W_600, color=TEXT_MUTED),
+                ],
+                spacing=6,
+                tight=True,
+            ),
+        )
+    def construir(self) -> ft.Container:
+        """Ensambla y devuelve la cabecera global en una única fila horizontal."""
+        grupo_izquierdo = ft.Row(
+            spacing=12,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[
+                ft.Icon(ft.Icons.WATCH, color=ACCENT_CYAN, size=24),
+                ft.Text("PULSERA MUSICOTERAPIA", size=14, weight=ft.FontWeight.BOLD),
+                self.tabs_navegacion,
+            ],
         )
 
-    def construir(self) -> ft.Container:
+        grupo_derecho = ft.Row(
+            spacing=10,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[
+                ft.Row([self.dd_perfiles, self.btn_borrar_perfil], spacing=2, tight=True),
+                ft.Container(
+                    padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+                    border_radius=8,
+                    bgcolor=BG_SUBCARD,
+                    border=ft.Border.all(1, BORDER_SUBTLE),
+                    content=ft.Row([self.icono_bat, self.medidor_pila, self.txt_bateria], spacing=6, tight=True),
+                ),
+                self.badge_estado,
+            ],
+        )
+
         return ft.Container(
-            padding=ft.Padding.symmetric(horizontal=16, vertical=8),
-            border_radius=12, bgcolor=BG_CARD, border=ft.Border.all(1, BORDER_SUBTLE),
-            content=ft.Row([
-                ft.Row([
-                    ft.Icon(ft.Icons.WATCH, color=ACCENT_CYAN, size=24),
-                    ft.Text("PULSERA MUSICOTERAPIA", size=14, weight=ft.FontWeight.BOLD),
-                    self.tabs_navegacion
-                ], spacing=14),
-                ft.Row([
-                    ft.Row([self.dd_perfiles, self.btn_borrar_perfil], spacing=2, tight=True),
-                    ft.Container(
-                        padding=ft.Padding.symmetric(horizontal=10, vertical=6),
-                        border_radius=8, bgcolor=BG_SUBCARD, border=ft.Border.all(1, BORDER_SUBTLE),
-                        content=ft.Row([self.icono_bat, self.medidor_pila, self.txt_bateria], spacing=6)
-                    ),
-                    self.badge_estado
-                ], spacing=12)
-            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN)
+            padding=ft.Padding.symmetric(horizontal=14, vertical=8),
+            border_radius=12,
+            bgcolor=BG_CARD,
+            border=ft.Border.all(1, BORDER_SUBTLE),
+            content=ft.Row(
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[grupo_izquierdo, grupo_derecho],
+            ),
         )
 
     def refrescar_lista_perfiles(self, seleccionar: str = None):
+        """Actualiza el desplegable de pacientes activos tras guardar o borrar un perfil."""
         self.dd_perfiles.options = [ft.dropdown.Option(p) for p in GestorPerfiles.listar()]
         if seleccionar:
             self.dd_perfiles.value = seleccionar
@@ -114,6 +163,7 @@ class CabeceraGlobal:
             self.btn_borrar_perfil.disabled = True
 
     def _on_perfil_seleccionado(self, e):
+        """Carga los parámetros cinemáticos del paciente seleccionado."""
         nombre = self.dd_perfiles.value
         if nombre and GestorPerfiles.cargar(nombre, self.cinematica):
             self.paciente_actual = nombre
@@ -123,6 +173,7 @@ class CabeceraGlobal:
             self.page.update()
 
     def _confirmar_borrado(self, e):
+        """Muestra confirmación modal antes de eliminar el perfil de paciente seleccionado."""
         nombre = self.dd_perfiles.value
         if not nombre:
             return
@@ -148,7 +199,7 @@ class CabeceraGlobal:
                 ft.FilledButton(
                     "Eliminar",
                     style=ft.ButtonStyle(bgcolor=ACCENT_RED, color="#0D1117"),
-                    on_click=ejecutar_borrado
+                    on_click=ejecutar_borrado,
                 ),
             ],
             actions_alignment=ft.MainAxisAlignment.END,
@@ -158,11 +209,13 @@ class CabeceraGlobal:
         self.page.update()
 
     def _on_vista_cambiada(self, e):
+        """Notifica a `main.py` el cambio de pestaña superior."""
         if self.al_cambiar_vista and e.control.selected:
-            vista = e.control.selected[0]
+            vista = list(e.control.selected)[0]
             self.al_cambiar_vista(vista)
 
     def actualizar_estado_ble(self, conectado: bool):
+        """Actualiza el indicador visual de enlace Bluetooth."""
         if conectado:
             self.badge_estado.bgcolor = "#0F291E"
             self.badge_estado.content.controls[0].color = ACCENT_GREEN
@@ -180,6 +233,7 @@ class CabeceraGlobal:
             self.txt_bateria.value = "--%"
 
     def actualizar_bateria(self, porcentaje: int, cargando: bool):
+        """Suaviza la lectura de batería y actualiza la pila gráfica."""
         self._historial_bateria.append(porcentaje)
         if len(self._historial_bateria) > 100:
             self._historial_bateria.pop(0)
