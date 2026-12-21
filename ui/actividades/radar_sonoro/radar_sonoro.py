@@ -7,6 +7,9 @@ Orquestador clínico que conecta:
   guardado/carga de paisajes sonoros en formato JSON.
 - `PanelRadarSonoro`: lienzo interactivo con anillo de progreso de permanencia en el cursor,
   halo de audición y radio de captura ajustables en vivo.
+- Sincronización estricta motor + parpadeo LED (`cmd=0x01`): cada pulso háptico dispara
+  simultáneamente un destello LED en el color de la zona actual (verde exterior -> naranja halo ->
+  verde diana) tanto al acercarse como al alejarse, disparando inmediatamente al cruzar fronteras.
 """
 
 import asyncio
@@ -38,12 +41,13 @@ class RadarSonoro(ActividadBase):
             self.motor, on_colocar_manual=self._on_colocar_objetivo_manual
         )
 
+        # Variables de estado de sesión y transición entre zonas concéntricas
         self.busqueda_activa = False
         self.tiempo_captura_s = 0.65
         self._inicio_en_diana = 0.0
         self._ultimo_pulso_ts = 0.0
-        self._ultimo_rgb_enviado = (0, 0, 0)
         self._id_en_captura: int | None = None
+        self._zona_anterior: int = -1
 
         borde_dd = ft.OutlineInputBorder(side=ft.BorderSide(1, BORDER_SUBTLE))
         self.lbl_config = ft.Text(
@@ -54,6 +58,7 @@ class RadarSonoro(ActividadBase):
             size=11, weight=ft.FontWeight.BOLD, color=TEXT_MUTED
         )
 
+        # Botones principales de sesión y calibración espacial
         self.btn_iniciar = ft.FilledButton(
             "INICIAR BÚSQUEDA", icon=ft.Icons.PLAY_ARROW, height=44, expand=True, disabled=True,
             style=ft.ButtonStyle(bgcolor=BG_SUBCARD, color=TEXT_MUTED, shape=ft.RoundedRectangleBorder(radius=10)),
@@ -65,6 +70,7 @@ class RadarSonoro(ActividadBase):
             on_click=self._on_adaptar_rango
         )
 
+        # Barra de volumen maestro, silencio rápido y guardado/carga JSON
         self.btn_mute = ft.IconButton(
             icon=ft.Icons.VOLUME_UP,
             tooltip="Silenciar / Activar sonido (Mute)",
@@ -87,6 +93,7 @@ class RadarSonoro(ActividadBase):
             on_click=self._on_cargar_escena
         )
 
+        # Selector de presets MIDI, carga de audios y acciones sobre el mapa
         self.dd_preset_midi = ft.Dropdown(
             label="Nota / Acorde MIDI", expand=True, disabled=True, border=borde_dd, text_size=12,
             value="C4",
@@ -114,7 +121,7 @@ class RadarSonoro(ActividadBase):
             icon=ft.Icons.DELETE_SWEEP, tooltip="Eliminar todos los puntos sonoros", disabled=True,
             on_click=self._on_vaciar_nodos
         )
-
+        # Lista visual interactiva de nodos sembrados en el mapa
         self.lista_nodos_ui = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, height=96)
         self.panel_lista_nodos = ft.Container(
             padding=8,
@@ -124,6 +131,7 @@ class RadarSonoro(ActividadBase):
             content=self.lista_nodos_ui,
         )
 
+        # Parámetros geométricos, hápticos y de permanencia
         self.dd_modo_espacio = ft.Dropdown(
             label="Geometría del espacio", expand=True, disabled=True, border=borde_dd, text_size=12,
             value=self.motor.modo_espacio,
@@ -172,8 +180,9 @@ class RadarSonoro(ActividadBase):
         )
         self.chk_led_guia = ft.Checkbox(
             label="Color LED guía en pulsera",
-            value=True, disabled=True
+            value=True, disabled=True, on_change=self._on_toggle_led_guia
         )
+
     def construir(self) -> ft.Row:
         """Adapta la retícula al paciente y construye la vista vertical ancha y ordenada."""
         self.motor.adaptar_reticula_a_paciente(self.cinematica)
@@ -322,7 +331,6 @@ class RadarSonoro(ActividadBase):
                     )
                 )
         self.lista_nodos_ui.controls = filas
-
     def set_conectado(self, estado: bool):
         """Habilita o atenúa los controles según el estado del enlace BLE."""
         super().set_conectado(estado)
@@ -359,15 +367,15 @@ class RadarSonoro(ActividadBase):
         self.panel_radar.set_conectado(estado)
 
     async def detener(self):
-        """Detiene la búsqueda activa, silencia todos los audios y restaura el LED."""
+        """Detiene la búsqueda activa, silencia audios y apaga cualquier parpadeo pendiente."""
         self.busqueda_activa = False
         self._inicio_en_diana = 0.0
         self._id_en_captura = None
-        self._ultimo_rgb_enviado = (0, 0, 0)
+        self._zona_anterior = -1
         self.motor.detener_todos_audios()
         self._actualizar_boton_iniciar()
         if self.conectado and self.ble:
-            await self.ble.enviar_comando_control(cmd=0x03, efecto=0, bpm=0, r=52, g=211, b=153)
+            await self.ble.enviar_comando_control(cmd=0x00, efecto=0, bpm=0, r=0, g=0, b=0)
         await super().detener()
 
     def _actualizar_boton_iniciar(self):
@@ -396,7 +404,16 @@ class RadarSonoro(ActividadBase):
         self.slider_volumen.active_color = TEXT_MUTED if self.motor.silenciado else ACCENT_CYAN
 
     def actualizar_cursor(self):
-        """Bucle de evaluación espacial en tiempo real (~30 Hz)."""
+        """
+        Bucle de evaluación espacial (~30 Hz) con parpadeo LED + motor 100 % sincronizado.
+
+        Cada ciclo del metrónomo envía un único comando `cmd=0x01` que dispara simultáneamente
+        el golpe háptico del motor LRA y el destello LED del color de la zona:
+          - Zona 0 (fuera de ambos círculos): Verde `(0, 220, 40)` parpadeando lento.
+          - Zona 1 (entre círculo exterior e interior): Naranja `(255, 110, 0)` acelerando.
+          - Zona 2 (dentro del círculo interior): Verde `(0, 220, 40)` parpadeando rápido.
+        Al cruzar cualquier frontera (ida o vuelta), dispara inmediatamente el primer pulso de la nueva zona.
+        """
         if not self.conectado:
             return
 
@@ -412,12 +429,13 @@ class RadarSonoro(ActividadBase):
         if obj_cercano is None:
             self._inicio_en_diana = 0.0
             self._id_en_captura = None
+            self._zona_anterior = -1
             self.panel_radar.actualizar_telemetria(eval_data, cx, cy, 0.0)
             return
 
         ahora = time.monotonic()
-        rgb = eval_data["rgb"]
 
+        # 1. Evaluación de permanencia en diana y captura de objetivo
         progreso_captura = 0.0
         if eval_data["en_diana"]:
             id_obj = obj_cercano["id"]
@@ -439,28 +457,34 @@ class RadarSonoro(ActividadBase):
             self._inicio_en_diana = 0.0
             self._id_en_captura = None
 
-        if (ahora - self._ultimo_pulso_ts) >= eval_data["intervalo_pulso_s"]:
+        # 2. Detección de cambio de zona concéntrica (ida y vuelta)
+        zona_actual = int(eval_data.get("zona_idx", 0))
+        cambio_de_zona = zona_actual != self._zona_anterior
+        self._zona_anterior = zona_actual
+
+        # 3. Disparo único sincronizado: motor + destello LED a la misma frecuencia
+        if cambio_de_zona or (ahora - self._ultimo_pulso_ts) >= eval_data["intervalo_pulso_s"]:
             self._ultimo_pulso_ts = ahora
             if eval_data.get("en_zona_audicion"):
                 self.motor.emitir_pulso_detector(obj_cercano, eval_data.get("ganancia_cercana", 0.5))
+
             efecto = int(self.dd_efecto_haptico.value or 0)
-            if efecto > 0 and self.ble:
-                r_led, g_led, b_led = rgb if self.chk_led_guia.value else (52, 211, 153)
+            if self.chk_led_guia.value:
+                r_led, g_led, b_led = eval_data["rgb"]
+            else:
+                r_led, g_led, b_led = (0, 220, 40) if efecto > 0 else (0, 0, 0)
+
+            if self.ble and (efecto > 0 or self.chk_led_guia.value):
                 self.page.run_task(
                     self.ble.enviar_comando_control, cmd=0x01, efecto=efecto, bpm=0, r=r_led, g=g_led, b=b_led
                 )
-        elif self.chk_led_guia.value and rgb != self._ultimo_rgb_enviado and self.ble:
-            self._ultimo_rgb_enviado = rgb
-            self.page.run_task(
-                self.ble.enviar_comando_control, cmd=0x03, efecto=0, bpm=0, r=rgb[0], g=rgb[1], b=rgb[2]
-            )
 
         self.panel_radar.actualizar_telemetria(eval_data, cx, cy, progreso_captura)
 
     async def _enviar_recompensa_ble(self):
-        """Envía vibración continua y destello verde al descubrir un punto sonoro."""
+        """Envía vibración continua y destello verde puro al descubrir un punto sonoro."""
         if self.conectado and self.ble:
-            await self.ble.enviar_comando_control(cmd=0x01, efecto=1, bpm=0, r=52, g=211, b=153)
+            await self.ble.enviar_comando_control(cmd=0x01, efecto=1, bpm=0, r=0, g=220, b=40)
 
     async def _on_toggle_busqueda(self, e):
         """Inicia o pausa la exploración espacial."""
@@ -469,14 +493,18 @@ class RadarSonoro(ActividadBase):
         self.busqueda_activa = not self.busqueda_activa
         self._inicio_en_diana = 0.0
         self._id_en_captura = None
-        self._ultimo_rgb_enviado = (0, 0, 0)
+        self._zona_anterior = -1
         if not self.busqueda_activa:
             self.motor.detener_todos_audios()
             if self.ble:
-                await self.ble.enviar_comando_control(cmd=0x03, efecto=0, bpm=0, r=52, g=211, b=153)
+                await self.ble.enviar_comando_control(cmd=0x00, efecto=0, bpm=0, r=0, g=0, b=0)
         self._actualizar_boton_iniciar()
         self.page.update()
 
+    async def _on_toggle_led_guia(self, e):
+        """Apaga el destello guía si se desactiva el checkbox durante la sesión."""
+        if not self.chk_led_guia.value and self.conectado and self.ble:
+            await self.ble.enviar_comando_control(cmd=0x00, efecto=0, bpm=0, r=0, g=0, b=0)
     def _on_cambiar_volumen(self, e):
         """Ajusta el volumen maestro (0 % - 100 %) para audios y notas MIDI."""
         self.motor.volumen_maestro = round(self.slider_volumen.value, 2)

@@ -4,14 +4,16 @@ core/ble_manager.py
 Capa de comunicación inalámbrica basada en la librería asíncrona 'bleak'.
 Gestiona el ciclo de vida de la conexión Bluetooth Low Energy (BLE) sin bloquear
 el hilo principal de la interfaz gráfica de Flet, y traduce las tramas binarias
-de 16 bytes (entrada) y 6 bytes (salida).
+de 16 bytes (entrada) y 6 bytes (salida) con serialización de escrituras GATT.
 """
 
+import asyncio
 import struct
 from typing import Callable, Optional
 from bleak import BleakScanner, BleakClient
-from config import UUID_CHAR_TELEMETRIA, UUID_CHAR_CONTROL
+from config import UUID_CHAR_TELEMETRIA, UUID_FEEDBACK
 from models.telemetria import DatosPulsera
+
 
 class GestorBLE:
     def __init__(
@@ -27,6 +29,8 @@ class GestorBLE:
         self.on_datos_recibidos = on_datos_recibidos
         self.on_estado_cambiado = on_estado_cambiado
         self.conectado = False
+        # Cerrojo asíncrono para evitar escrituras GATT concurrentes en Windows/BlueZ
+        self._lock_tx = asyncio.Lock()
 
     async def escanear_dispositivos(self):
         """
@@ -40,7 +44,7 @@ class GestorBLE:
         """
         Establece conexión GATT con la dirección MAC/UUID seleccionada, registra el
         callback para desconexiones inesperadas y activa la suscripción (Notify)
-        para recibir los 20 paquetes por segundo de telemetría.
+        para recibir los paquetes de telemetría.
         """
         try:
             self.on_estado_cambiado(False, f"Conectando a {direccion}...")
@@ -48,8 +52,7 @@ class GestorBLE:
             await self.cliente.connect()
             self.conectado = True
 
-            # Suscripción automática: cada vez que la pulsera escriba en UUID_CHAR_TELEMETRIA,
-            # Windows ejecutará automáticamente self._procesar_trama()
+            # Suscripción automática a la característica de telemetría IMU
             await self.cliente.start_notify(UUID_CHAR_TELEMETRIA, self._procesar_trama)
             self.on_estado_cambiado(True, f"Conectado ({direccion})")
 
@@ -73,7 +76,7 @@ class GestorBLE:
     def _procesar_trama(self, sender, data: bytearray):
         """
         Desempaqueta la trama binaria de 16 bytes enviada por el firmware C++:
-          - '<'      : Orden de bytes Little-Endian (nativo en ARM Cortex-M4 y PC x86).
+          - '<'      : Orden de bytes Little-Endian.
           - 'H'      : uint16 (2 bytes) -> bateria_raw.
           - 'hhhhhh' : 6x int16 (12 bytes) -> accel_x, accel_y, accel_z, gyro_x, gyro_y, gyro_z.
           - 'B'      : uint8 (1 byte) -> flags (máscara de bits).
@@ -84,39 +87,38 @@ class GestorBLE:
 
         bat, ax, ay, az, gx, gy, gz, flags, cnt = struct.unpack('<HhhhhhhBB', data)
 
-        # Construimos el objeto de dominio limpio y notificamos a la interfaz gráfica
         datos = DatosPulsera(
             bateria_raw=bat,
             accel_x_raw=ax, accel_y_raw=ay, accel_z_raw=az,
             gyro_x_raw=gx,  gyro_y_raw=gy,  gyro_z_raw=gz,
-            cargando=bool(flags & 0x01),  # Extrae Bit 0 (00000001)
-            vibrando=bool(flags & 0x02),  # Extrae Bit 1 (00000010)
+            cargando=bool(flags & 0x01),  # Bit 0: estado de carga
+            vibrando=bool(flags & 0x02),  # Bit 1: motor háptico activo
             contador=cnt
         )
         self.on_datos_recibidos(datos)
 
     async def enviar_orden(self, cmd: int, efecto: int, bpm: int, r: int, g: int, b: int):
-        """
-        Empaqueta 6 enteros sin signo ('<BBBBBB') en una trama de 6 bytes exactos
-        y la escribe en la característica de control de la pulsera.
-        """
-        if self.cliente and self.cliente.is_connected:
-            trama = struct.pack('<BBBBBB', cmd, efecto, bpm, r, g, b)
-            await self.cliente.write_gatt_char(UUID_CHAR_CONTROL, trama)
+        """Alias compatible que delega en `enviar_comando_control`."""
+        await self.enviar_comando_control(cmd=cmd, efecto=efecto, bpm=bpm, r=r, g=g, b=b)
 
-   
-    async def enviar_comando_control(self, cmd: int, efecto: int = 1, bpm: int = 0, r: int = 0, g: int = 0, b: int = 0):
+    async def enviar_comando_control(
+        self, cmd: int, efecto: int = 1, bpm: int = 0, r: int = 0, g: int = 0, b: int = 0
+    ):
         """
-        Envía la TramaControl de 6 bytes exacta definida en config.h:
-        cmd:    0x00=Detener, 0x01=Pulso único + LED, 0x02=Ritmo BPM, 0x03=Luz fija
-        efecto: Efecto DRV2605L (1..123)
-        bpm:    Pulsos por minuto (si cmd == 0x02)
-        r,g,b:  Color WS2812B (0..255)
+        Envía la TramaControl de 6 bytes exacta definida en el firmware:
+          cmd:    0x00=Detener, 0x01=Pulso único + LED, 0x02=Ritmo BPM, 0x03=Luz fija
+          efecto: Efecto DRV2605L (1..123)
+          bpm:    Pulsos por minuto (si cmd == 0x02)
+          r,g,b:  Color WS2812B (0..255)
         """
-        if not self.conectado or not self.cliente:
+        if not self.conectado or not self.cliente or not self.cliente.is_connected:
             return
-        import struct
-        from config import UUID_FEEDBACK
+
+        # Si es una actualización continua de color (0x03) y el canal BLE ya está
+        # ocupado enviando un pulso háptico o parada, descartamos este frame intermedio
+        # para no retrasar comandos críticos.
+        if cmd == 0x03 and self._lock_tx.locked():
+            return
 
         paquete = struct.pack(
             "<BBBBBB",
@@ -127,8 +129,9 @@ class GestorBLE:
             max(0, min(255, int(g))),
             max(0, min(255, int(b))),
         )
-        try:
-            await self.cliente.write_gatt_char(UUID_FEEDBACK, paquete, response=False)
-        except Exception as e:
-            print(f"[BLE CONTROL ERROR]: {e}")
-    
+
+        async with self._lock_tx:
+            try:
+                await self.cliente.write_gatt_char(UUID_FEEDBACK, paquete, response=False)
+            except Exception as e:
+                print(f"[BLE CONTROL ERROR]: {e}")

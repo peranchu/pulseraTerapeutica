@@ -2,10 +2,14 @@
 Motor Espacial Multi-Objetivo y Paisaje Sonoro (ui/actividades/radar_sonoro/radar_motor.py).
 
 Gestiona hasta `MAX_OBJETIVOS` (6) puntos sonoros persistentes en el espacio calibrado:
-- Cada objetivo puede tener un archivo de audio (`.wav`, `.mp3`, `.ogg`) o un preset MIDI
-  configurable (nota individual o acorde armónico).
+- Cada objetivo puede contener un archivo de audio (`.wav`, `.mp3`, `.ogg`) con mezcla
+  espacial (`fade-in` / `fade-out` por proximidad) o un preset MIDI configurable (nota o acorde).
 - Control de volumen maestro (`volumen_maestro` de 0.0 a 1.0 y `silenciado`) que regula en
   tiempo real tanto los canales de audio grabados como la velocidad de las notas MIDI.
+- Tres zonas concéntricas simétricas (ida y vuelta) para sincronizar LED y motor LRA:
+    1. Exterior (`dist >= radio_audicion`): Verde puro `(0, 220, 40)`, cadencia lenta.
+    2. Halo (`radio_captura < dist < radio_audicion`): Naranja `(255, 110, 0)`, aceleración progresiva.
+    3. Diana (`dist <= radio_captura`): Verde puro `(0, 220, 40)`, cadencia máxima.
 - Exportación e importación de paisajes sonoros completos en formato JSON.
 """
 
@@ -87,11 +91,11 @@ class MotorRadarSonoro:
 
     @property
     def radio_audicion(self) -> float:
-        """Radio espacial alrededor de cada nodo donde el audio o MIDI empieza a sonar."""
+        """Radio espacial del halo exterior donde empieza la zona naranja y la aceleración."""
         return max(0.28, min(0.65, self.radio_captura * 2.2))
 
     def adaptar_reticula_a_paciente(self, cinematica):
-        """Escala los límites activos de la retícula según el rango calibrado del paciente."""
+        """Escala los límites activos de la retícula según el rango articular calibrado del paciente."""
         rango_h = max(5.0, float(getattr(cinematica, "rango_h", 40.0)))
         rango_v = max(5.0, float(getattr(cinematica, "rango_v", 40.0)))
         max_rango = max(rango_h, rango_v)
@@ -203,7 +207,6 @@ class MotorRadarSonoro:
         self.objetivos.clear()
         self.id_seleccionado = None
         self._siguiente_id = 1
-
     def gestionar_clic_lienzo(self, x_norm: float, y_norm: float):
         """Selecciona un nodo existente si se pulsa sobre él, o mueve el nodo seleccionado."""
         if not self.objetivos:
@@ -295,20 +298,27 @@ class MotorRadarSonoro:
         nx = random.uniform(-self.limite_x, self.limite_x) if self.limite_x > 0 else 0.0
         ny = random.uniform(-self.limite_y, self.limite_y) if self.limite_y > 0 else 0.0
         return nx, ny
-
     def evaluar_espacio(self, cursor_x: float, cursor_y: float, busqueda_activa: bool) -> dict:
-        """Evalúa la posición de la muñeca frente a todos los objetivos sembrados."""
+        """
+        Evalúa la posición de la muñeca frente a todos los objetivos sembrados.
+
+        Zonas concéntricas simétricas (ida y vuelta) para parpadeo sincronizado motor + LED:
+          - Zona 0 (fuera de ambos círculos): Verde `(0, 220, 40)`, cadencia lenta (`1.15 s -> 0.75 s`).
+          - Zona 1 (entre círculo exterior e interior): Naranja `(255, 110, 0)`, aceleración (`0.65 s -> 0.22 s`).
+          - Zona 2 (dentro del círculo interior / diana): Verde `(0, 220, 40)`, cadencia rápida (`0.18 s`).
+        """
         if not self.objetivos:
             return {
                 "objetivo_cercano": None,
                 "distancia": 999.0,
                 "proximidad": 0.0,
+                "zona_idx": 0,
                 "en_diana": False,
                 "en_zona_audicion": False,
                 "ganancia_cercana": 0.0,
-                "intervalo_pulso_s": 1.1,
-                "rgb": (56, 189, 248),
-                "color_hex": "#38BDF8",
+                "intervalo_pulso_s": 1.15,
+                "rgb": (0, 220, 40),
+                "color_hex": "#34D399",
             }
 
         r_aud = self.radio_audicion
@@ -343,22 +353,35 @@ class MotorRadarSonoro:
         proximidad = max(0.0, min(1.0, 1.0 - (mejor_dist / dist_global)))
         en_diana = mejor_dist <= r_cap
         en_zona_audicion = mejor_dist < r_aud
-        intervalo_pulso_s = max(0.14, 1.10 - (proximidad ** 1.3) * 0.96)
 
         if not en_zona_audicion:
-            rgb = (56, 189, 248)
-            color_hex = "#38BDF8"
+            # Fuera de los dos círculos: VERDE, cadencia lenta (1.15 s -> 0.75 s)
+            progreso_ext = max(
+                0.0, min(1.0, 1.0 - ((mejor_dist - r_aud) / max(0.2, dist_global - r_aud)))
+            )
+            zona_idx = 0
+            intervalo_pulso_s = 1.15 - (progreso_ext * 0.40)
+            rgb = (0, 220, 40)
+            color_hex = "#34D399"
         elif not en_diana:
-            rgb = (251, 191, 36)
-            color_hex = "#FBBF24"
+            # Entre el círculo exterior y el interior: NARANJA, aceleración nítida (0.65 s -> 0.22 s)
+            progreso_halo = max(0.0, min(1.0, (r_aud - mejor_dist) / max(0.05, r_aud - r_cap)))
+            zona_idx = 1
+            intervalo_pulso_s = 0.65 - (progreso_halo ** 1.1) * 0.43
+            rgb = (255, 110, 0)
+            color_hex = "#FB923C"
         else:
-            rgb = (52, 211, 153)
+            # Dentro del círculo interior (diana): VERDE, cadencia rápida (0.18 s)
+            zona_idx = 2
+            intervalo_pulso_s = 0.18
+            rgb = (0, 220, 40)
             color_hex = "#34D399"
 
         return {
             "objetivo_cercano": mejor_obj,
             "distancia": mejor_dist,
             "proximidad": proximidad,
+            "zona_idx": zona_idx,
             "en_diana": en_diana,
             "en_zona_audicion": en_zona_audicion,
             "ganancia_cercana": mejor_ganancia,
@@ -410,7 +433,7 @@ class MotorRadarSonoro:
             self._detener_canal_objetivo(obj)
 
     def registrar_descubrimiento(self, obj: dict):
-        """Marca un objetivo como descubierto sin disparar acordes intrusivos."""
+        """Marca un objetivo como descubierto incrementando el contador de capturas."""
         if obj is None:
             return
         if not obj["descubierto"]:
@@ -429,4 +452,3 @@ class MotorRadarSonoro:
             vel = max(1, min(127, int(vel_base * vol_master)))
             dur = 0.14 if len(notas) > 1 else 0.10
             self.midi.tocar_notas(notas, velocidad=vel, duracion=dur)
-
