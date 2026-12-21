@@ -13,7 +13,7 @@ import flet as ft
 from ui.theme import BG_CARD, BG_SUBCARD, BORDER_SUBTLE, ACCENT_CYAN, TEXT_MUTED
 from ui.actividades.metronomo_haptico import MetronomoHaptico
 from ui.actividades.eco_ritmico import EcoRitmico
-from ui.actividades.escala_espacial import EscalaEspacial
+from ui.actividades.escala_espacial.escala_espacial import EscalaEspacial
 
 
 class VistaActividades:
