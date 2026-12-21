@@ -1,0 +1,13 @@
+{
+    "paciente": "Ana",
+    "tope_arriba": 44.86,
+    "tope_abajo": -30.48,
+    "tope_derecha": 37.83,
+    "tope_izquierda": -9.17,
+    "zona_muerta": 0.08,
+    "suavizado": 0.4,
+    "inv_vertical": false,
+    "inv_horizontal": false,
+    "modo_ejes": "2D",
+    "efecto_haptico": 1
+}

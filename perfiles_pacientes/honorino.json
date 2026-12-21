@@ -1,0 +1,13 @@
+{
+    "paciente": "honorino",
+    "tope_arriba": 78.59,
+    "tope_abajo": -54.4,
+    "tope_derecha": 62.1,
+    "tope_izquierda": -33.89,
+    "zona_muerta": 0.08,
+    "suavizado": 0.4,
+    "inv_vertical": false,
+    "inv_horizontal": false,
+    "modo_ejes": "2D",
+    "efecto_haptico": 15
+}
