@@ -98,10 +98,14 @@ def main(page: ft.Page):
     vista_actividades = VistaActividades(page, cinematica, ble, midi)
 
     def on_teclado(e: ft.KeyboardEvent):
-        if e.key == " ":
+        es_espacio = (e.key == " " or str(e.key).lower() == "space")
+        if vista_actual != "calibracion" and vista_actividades.on_tecla(e.key):
+            return
+        if es_espacio:
             cinematica.tarar_postura()
             page.update()
-
+   
+   
     page.on_keyboard_event = on_teclado
 
     async def escanear(e):

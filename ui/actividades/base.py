@@ -80,3 +80,16 @@ class ActividadBase:
         Recibe el flujo continuo de cinemática (~50 Hz) mientras la actividad está visible.
         """
         pass
+
+    def on_tecla(self, tecla: str) -> bool:
+        """
+        Gestiona pulsaciones de teclado cuando esta actividad está visible.
+
+        Args:
+            tecla (str): Nombre de la tecla pulsada (ej. " " para barra espaciadora).
+
+        Returns:
+            bool: True si la actividad consumió la tecla (evitando la acción global de tarar);
+                  False en caso contrario.
+        """
+        return False

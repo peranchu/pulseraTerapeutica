@@ -12,6 +12,7 @@ activos al cambiar de actividad o regresar a la pestaña de Calibración.
 import flet as ft
 from ui.theme import BG_CARD, BG_SUBCARD, BORDER_SUBTLE, ACCENT_CYAN, TEXT_MUTED
 from ui.actividades.metronomo_haptico import MetronomoHaptico
+from ui.actividades.eco_ritmico import EcoRitmico
 
 class VistaActividades:
     """
@@ -52,6 +53,7 @@ class VistaActividades:
         # Registro modular de actividades terapéuticas (añadir aquí nuevos ejercicios)
         self.actividades = [
             MetronomoHaptico(page, cinematica, ble, midi),
+            EcoRitmico(page, cinematica, ble, midi),
         ]
         self.actividad_actual = self.actividades[0]
 
@@ -170,3 +172,17 @@ class VistaActividades:
         """
         if self.conectado and self.actividad_actual:
             self.actividad_actual.actualizar_cursor()
+
+    def on_tecla(self, tecla: str) -> bool:
+        """
+        Reenvía el evento de teclado a la actividad visible en pantalla.
+
+        Args:
+            tecla (str): Nombre de la tecla pulsada.
+
+        Returns:
+            bool: True si la actividad consumió el evento; False en caso contrario.
+        """
+        if self.conectado and self.actividad_actual:
+            return self.actividad_actual.on_tecla(tecla)
+        return False
