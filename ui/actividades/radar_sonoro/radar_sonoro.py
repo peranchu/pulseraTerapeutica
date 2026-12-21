@@ -4,9 +4,9 @@ Actividad 4: Radar Sonoro Multi-Objetivo (ui/actividades/radar_sonoro/radar_sono
 Orquestador clínico que conecta:
 - `MotorRadarSonoro`: gestión de hasta `MAX_OBJETIVOS` (6) puntos sonoros persistentes,
   selector de nota o acorde MIDI por nodo, control de volumen maestro con botón Mute y
-  descubrimiento limpio sin acorde de recompensa intrusivo.
-- `PanelRadarSonoro`: lienzo interactivo que diferencia audios grabados frente a notas MIDI
-  y actualiza en vivo el radio de captura y el halo de audición.
+  guardado/carga de paisajes sonoros en formato JSON.
+- `PanelRadarSonoro`: lienzo interactivo con anillo de progreso de permanencia en el cursor,
+  halo de audición y radio de captura ajustables en vivo.
 """
 
 import asyncio
@@ -31,7 +31,7 @@ class RadarSonoro(ActividadBase):
     icono = ft.Icons.RADAR
 
     def __init__(self, page: ft.Page, cinematica, ble, midi=None):
-        """Inicializa los controles clínicos, volumen maestro, selector MIDI y radar."""
+        """Inicializa controles clínicos en distribución vertical ancha y compacta."""
         super().__init__(page, cinematica, ble, midi)
         self.motor = MotorRadarSonoro(midi=midi)
         self.panel_radar = PanelRadarSonoro(
@@ -60,7 +60,7 @@ class RadarSonoro(ActividadBase):
             on_click=self._on_toggle_busqueda
         )
         self.btn_adaptar_rango = ft.OutlinedButton(
-            "Adaptar Rango", icon=ft.Icons.FIT_SCREEN, height=40, disabled=True,
+            "Adaptar Rango", icon=ft.Icons.FIT_SCREEN, height=42, disabled=True,
             style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=10)),
             on_click=self._on_adaptar_rango
         )
@@ -78,6 +78,14 @@ class RadarSonoro(ActividadBase):
             min=0.0, max=1.0, divisions=20, value=self.motor.volumen_maestro, expand=True, disabled=True,
             active_color=TEXT_MUTED, on_change=self._on_cambiar_volumen
         )
+        self.btn_guardar_escena = ft.IconButton(
+            icon=ft.Icons.SAVE, tooltip="Guardar paisaje sonoro (.json)", disabled=True,
+            on_click=self._on_guardar_escena
+        )
+        self.btn_cargar_escena = ft.IconButton(
+            icon=ft.Icons.FOLDER_OPEN, tooltip="Cargar paisaje sonoro (.json)", disabled=True,
+            on_click=self._on_cargar_escena
+        )
 
         self.dd_preset_midi = ft.Dropdown(
             label="Nota / Acorde MIDI", expand=True, disabled=True, border=borde_dd, text_size=12,
@@ -89,13 +97,12 @@ class RadarSonoro(ActividadBase):
             on_select=self._on_cambiar_preset_midi,
         )
         self.btn_agregar_midi = ft.OutlinedButton(
-            "Añadir MIDI", icon=ft.Icons.MUSIC_NOTE, height=40, disabled=True,
+            "+ MIDI", icon=ft.Icons.MUSIC_NOTE, height=40, disabled=True,
             style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=10)),
             on_click=self._on_agregar_nodo_midi
         )
-
         self.btn_cargar_audios = ft.OutlinedButton(
-            "Añadir Audio(s)", icon=ft.Icons.GRAPHIC_EQ, height=38, expand=True, disabled=True,
+            "+ Audio(s)", icon=ft.Icons.GRAPHIC_EQ, height=40, disabled=True,
             style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=10)),
             on_click=self._on_seleccionar_audios
         )
@@ -108,10 +115,10 @@ class RadarSonoro(ActividadBase):
             on_click=self._on_vaciar_nodos
         )
 
-        self.lista_nodos_ui = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, height=82)
+        self.lista_nodos_ui = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, height=96)
         self.panel_lista_nodos = ft.Container(
             padding=8,
-            border_radius=8,
+            border_radius=10,
             bgcolor=BG_SUBCARD,
             border=ft.Border.all(1, BORDER_SUBTLE),
             content=self.lista_nodos_ui,
@@ -136,7 +143,7 @@ class RadarSonoro(ActividadBase):
         )
 
         self.txt_amplitud = ft.Text(
-            f"Amplitud retícula paciente: {int(self.motor.factor_amplitud * 100)} %", size=12, color=TEXT_MUTED
+            f"Amplitud retícula: {int(self.motor.factor_amplitud * 100)} %", size=12, color=TEXT_MUTED
         )
         self.slider_amplitud = ft.Slider(
             min=0.50, max=1.20, divisions=14, value=self.motor.factor_amplitud, disabled=True,
@@ -144,60 +151,100 @@ class RadarSonoro(ActividadBase):
         )
 
         self.txt_tolerancia = ft.Text(
-            f"Radio de captura (Círculo visual): {int(self.motor.radio_captura * 100)} %", size=12, color=TEXT_MUTED
+            f"Radio captura: {int(self.motor.radio_captura * 100)} %", size=12, color=TEXT_MUTED
         )
         self.slider_tolerancia = ft.Slider(
             min=0.08, max=0.32, divisions=12, value=self.motor.radio_captura, disabled=True,
             active_color=TEXT_MUTED, on_change=self._on_cambiar_tolerancia
         )
 
+        self.txt_permanencia = ft.Text(
+            f"Permanencia en diana: {self.tiempo_captura_s:.1f} s", size=12, color=TEXT_MUTED
+        )
+        self.slider_permanencia = ft.Slider(
+            min=0.0, max=2.5, divisions=25, value=self.tiempo_captura_s, disabled=True,
+            active_color=TEXT_MUTED, on_change=self._on_cambiar_permanencia
+        )
+
         self.chk_mostrar_objetivo = ft.Checkbox(
-            label="Mostrar objetivos y radios en pantalla (Desmarcar = búsqueda ciega)",
+            label="Mostrar objetivos en pantalla",
             value=True, disabled=True, on_change=self._on_toggle_mostrar_objetivo
         )
         self.chk_led_guia = ft.Checkbox(
-            label="Guiar con color LED en pulsera (Azul frío -> Ámbar -> Verde)",
+            label="Color LED guía en pulsera",
             value=True, disabled=True
         )
     def construir(self) -> ft.Row:
-        """Adapta la retícula al rango calibrado del paciente y construye la vista."""
+        """Adapta la retícula al paciente y construye la vista vertical ancha y ordenada."""
         self.motor.adaptar_reticula_a_paciente(self.cinematica)
         self._refrescar_lista_nodos()
         self.panel_radar.refrescar_geometria_reticula()
         self.set_conectado(self.conectado)
 
-        fila_volumen = ft.Row(
-            spacing=4,
+        fila_volumen_escena = ft.Row(
+            spacing=2,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            controls=[self.btn_mute, self.txt_volumen, self.slider_volumen],
+            controls=[
+                self.btn_mute,
+                self.txt_volumen,
+                self.slider_volumen,
+                self.btn_guardar_escena,
+                self.btn_cargar_escena,
+            ],
+        )
+
+        fila_nodos_acciones = ft.Row(
+            spacing=6,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[
+                self.dd_preset_midi,
+                self.btn_agregar_midi,
+                self.btn_cargar_audios,
+                self.btn_reiniciar_desc,
+                self.btn_vaciar_nodos,
+            ],
+        )
+
+        fila_sliders_espacio = ft.Row(
+            spacing=12,
+            controls=[
+                ft.Column(expand=1, spacing=0, controls=[self.txt_amplitud, self.slider_amplitud]),
+                ft.Column(expand=1, spacing=0, controls=[self.txt_tolerancia, self.slider_tolerancia]),
+            ],
+        )
+
+        fila_permanencia_checks = ft.Row(
+            spacing=12,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[
+                ft.Column(expand=1, spacing=0, controls=[self.txt_permanencia, self.slider_permanencia]),
+                ft.Column(expand=1, spacing=0, controls=[self.chk_mostrar_objetivo, self.chk_led_guia]),
+            ],
         )
 
         panel_izquierdo = ft.Container(
-            expand=1, padding=16, border_radius=16, bgcolor=BG_CARD, border=ft.Border.all(1, BORDER_SUBTLE),
+            expand=1,
+            padding=16,
+            border_radius=16,
+            bgcolor=BG_CARD,
+            border=ft.Border.all(1, BORDER_SUBTLE),
             content=ft.Column(
-                spacing=6,
-                scroll=ft.ScrollMode.AUTO,
+                spacing=8,
                 controls=[
                     ft.Row(
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                         controls=[self.lbl_config, self.txt_contador_nodos],
                     ),
                     ft.Row(controls=[self.btn_iniciar, self.btn_adaptar_rango], spacing=8),
-                    fila_volumen,
+                    fila_volumen_escena,
                     ft.Divider(color=BORDER_SUBTLE, height=4),
-                    ft.Row(controls=[self.dd_preset_midi, self.btn_agregar_midi], spacing=6),
-                    ft.Row(
-                        controls=[self.btn_cargar_audios, self.btn_reiniciar_desc, self.btn_vaciar_nodos],
-                        spacing=4,
-                    ),
+                    fila_nodos_acciones,
                     self.panel_lista_nodos,
                     ft.Row(controls=[self.dd_modo_espacio, self.dd_efecto_haptico], spacing=8),
-                    ft.Column(controls=[self.txt_amplitud, self.slider_amplitud], spacing=1),
-                    ft.Column(controls=[self.txt_tolerancia, self.slider_tolerancia], spacing=1),
-                    self.chk_mostrar_objetivo,
-                    self.chk_led_guia,
-                ]
-            )
+                    fila_sliders_espacio,
+                    fila_permanencia_checks,
+                ],
+            ),
         )
 
         return ft.Row(
@@ -283,9 +330,10 @@ class RadarSonoro(ActividadBase):
 
         for ctrl in (
             self.btn_iniciar, self.btn_adaptar_rango, self.btn_mute, self.slider_volumen,
-            self.dd_preset_midi, self.btn_reiniciar_desc, self.btn_vaciar_nodos,
-            self.dd_modo_espacio, self.dd_efecto_haptico, self.slider_amplitud,
-            self.slider_tolerancia, self.chk_mostrar_objetivo, self.chk_led_guia
+            self.dd_preset_midi, self.btn_guardar_escena, self.btn_cargar_escena,
+            self.btn_reiniciar_desc, self.btn_vaciar_nodos, self.dd_modo_espacio,
+            self.dd_efecto_haptico, self.slider_amplitud, self.slider_tolerancia,
+            self.slider_permanencia, self.chk_mostrar_objetivo, self.chk_led_guia
         ):
             ctrl.disabled = deshabilitado
 
@@ -297,6 +345,7 @@ class RadarSonoro(ActividadBase):
             self._actualizar_ui_volumen()
             self.slider_amplitud.active_color = ACCENT_CYAN
             self.slider_tolerancia.active_color = ACCENT_CYAN
+            self.slider_permanencia.active_color = ACCENT_CYAN
         else:
             self.page.run_task(self.detener)
             self.btn_iniciar.style = ft.ButtonStyle(
@@ -305,6 +354,7 @@ class RadarSonoro(ActividadBase):
             self.slider_volumen.active_color = TEXT_MUTED
             self.slider_amplitud.active_color = TEXT_MUTED
             self.slider_tolerancia.active_color = TEXT_MUTED
+            self.slider_permanencia.active_color = TEXT_MUTED
 
         self.panel_radar.set_conectado(estado)
 
@@ -344,6 +394,7 @@ class RadarSonoro(ActividadBase):
         )
         self.txt_volumen.color = ACCENT_AMBER if mute else "#F1F5F9"
         self.slider_volumen.active_color = TEXT_MUTED if self.motor.silenciado else ACCENT_CYAN
+
     def actualizar_cursor(self):
         """Bucle de evaluación espacial en tiempo real (~30 Hz)."""
         if not self.conectado:
@@ -354,7 +405,7 @@ class RadarSonoro(ActividadBase):
         eval_data = self.motor.evaluar_espacio(cx, cy, self.busqueda_activa)
 
         if not self.busqueda_activa:
-            self.panel_radar.actualizar_cursor_visual(cx, cy, ACCENT_CYAN)
+            self.panel_radar.actualizar_cursor_visual(cx, cy, ACCENT_CYAN, 0.0)
             return
 
         obj_cercano = eval_data.get("objetivo_cercano")
@@ -374,7 +425,10 @@ class RadarSonoro(ActividadBase):
                 self._id_en_captura = id_obj
                 self._inicio_en_diana = ahora
             transcurrido = ahora - self._inicio_en_diana
-            progreso_captura = min(1.0, transcurrido / self.tiempo_captura_s)
+            if self.tiempo_captura_s <= 0.0:
+                progreso_captura = 1.0
+            else:
+                progreso_captura = min(1.0, transcurrido / self.tiempo_captura_s)
 
             if transcurrido >= self.tiempo_captura_s and not obj_cercano.get("descubierto"):
                 self.motor.registrar_descubrimiento(obj_cercano)
@@ -489,6 +543,54 @@ class RadarSonoro(ActividadBase):
             self.panel_radar.refrescar_geometria_reticula()
             self.page.update()
 
+    async def _on_guardar_escena(self, e):
+        """Abre un diálogo para guardar la configuración completa del paisaje sonoro en JSON."""
+        def _dialogo_guardar() -> str:
+            raiz = Tk()
+            raiz.withdraw()
+            raiz.attributes("-topmost", True)
+            ruta = filedialog.asksaveasfilename(
+                title="Guardar paisaje sonoro",
+                defaultextension=".json",
+                filetypes=[("Paisaje Sonoro JSON", "*.json")],
+            )
+            raiz.destroy()
+            return ruta
+
+        ruta_json = await asyncio.to_thread(_dialogo_guardar)
+        if ruta_json:
+            self.motor.guardar_escena_json(ruta_json, tiempo_captura_s=self.tiempo_captura_s)
+
+    async def _on_cargar_escena(self, e):
+        """Carga un paisaje sonoro desde un archivo JSON y refresca los controles visuales."""
+        def _dialogo_abrir() -> str:
+            raiz = Tk()
+            raiz.withdraw()
+            raiz.attributes("-topmost", True)
+            ruta = filedialog.askopenfilename(
+                title="Cargar paisaje sonoro",
+                filetypes=[("Paisaje Sonoro JSON", "*.json")],
+            )
+            raiz.destroy()
+            return ruta
+
+        ruta_json = await asyncio.to_thread(_dialogo_abrir)
+        if ruta_json:
+            ok, _, tiempo_cap = self.motor.cargar_escena_json(ruta_json)
+            if ok:
+                self.tiempo_captura_s = tiempo_cap
+                self.motor.adaptar_reticula_a_paciente(self.cinematica)
+                self.dd_modo_espacio.value = self.motor.modo_espacio
+                self.slider_amplitud.value = self.motor.factor_amplitud
+                self.txt_amplitud.value = f"Amplitud retícula: {int(self.motor.factor_amplitud * 100)} %"
+                self.slider_tolerancia.value = self.motor.radio_captura
+                self.txt_tolerancia.value = f"Radio captura: {int(self.motor.radio_captura * 100)} %"
+                self.slider_permanencia.value = self.tiempo_captura_s
+                self.txt_permanencia.value = f"Permanencia en diana: {self.tiempo_captura_s:.1f} s"
+                self._refrescar_lista_nodos()
+                self.panel_radar.refrescar_geometria_reticula()
+                self.page.update()
+
     def _on_agregar_nodo_midi(self, e):
         """Siembra un nuevo nodo con la nota o acorde MIDI elegido en el desplegable."""
         preset = self.dd_preset_midi.value or "C4"
@@ -536,7 +638,7 @@ class RadarSonoro(ActividadBase):
     def _on_cambiar_amplitud(self, e):
         """Modifica el factor multiplicador de amplitud terapéutica (50 % - 120 %)."""
         self.motor.factor_amplitud = round(self.slider_amplitud.value, 2)
-        self.txt_amplitud.value = f"Amplitud retícula paciente: {int(self.motor.factor_amplitud * 100)} %"
+        self.txt_amplitud.value = f"Amplitud retícula: {int(self.motor.factor_amplitud * 100)} %"
         self.motor.adaptar_reticula_a_paciente(self.cinematica)
         self.panel_radar.refrescar_geometria_reticula()
         self.page.update()
@@ -544,8 +646,14 @@ class RadarSonoro(ActividadBase):
     def _on_cambiar_tolerancia(self, e):
         """Ajusta el radio de captura y actualiza en vivo el tamaño del círculo y su halo."""
         self.motor.radio_captura = round(self.slider_tolerancia.value, 2)
-        self.txt_tolerancia.value = f"Radio de captura (Círculo visual): {int(self.motor.radio_captura * 100)} %"
+        self.txt_tolerancia.value = f"Radio captura: {int(self.motor.radio_captura * 100)} %"
         self.panel_radar.refrescar_geometria_reticula()
+        self.page.update()
+
+    def _on_cambiar_permanencia(self, e):
+        """Ajusta el tiempo de permanencia requerido en diana (0.0 s - 2.5 s)."""
+        self.tiempo_captura_s = round(self.slider_permanencia.value, 1)
+        self.txt_permanencia.value = f"Permanencia en diana: {self.tiempo_captura_s:.1f} s"
         self.page.update()
 
     def _on_toggle_mostrar_objetivo(self, e):

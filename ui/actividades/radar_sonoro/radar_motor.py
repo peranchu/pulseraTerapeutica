@@ -6,10 +6,10 @@ Gestiona hasta `MAX_OBJETIVOS` (6) puntos sonoros persistentes en el espacio cal
   configurable (nota individual o acorde armónico).
 - Control de volumen maestro (`volumen_maestro` de 0.0 a 1.0 y `silenciado`) que regula en
   tiempo real tanto los canales de audio grabados como la velocidad de las notas MIDI.
-- Silencio absoluto cuando no hay nodos sembrados o fuera del halo de audición (`radio_audicion`).
-- Al descubrir un punto sonoro no se dispara ningún acorde intrusivo para respetar la escucha.
+- Exportación e importación de paisajes sonoros completos en formato JSON.
 """
 
+import json
 import math
 import os
 import random
@@ -84,6 +84,7 @@ class MotorRadarSonoro:
         except Exception:
             self._mixer_listo = False
             return False
+
     @property
     def radio_audicion(self) -> float:
         """Radio espacial alrededor de cada nodo donde el audio o MIDI empieza a sonar."""
@@ -133,7 +134,7 @@ class MotorRadarSonoro:
 
         if ruta_audio:
             if not os.path.isfile(ruta_audio):
-                return False, "Archivo no encontrado."
+                return False, f"Archivo no encontrado: {ruta_audio}"
             if not self._asegurar_mixer():
                 return False, "Instala 'pygame' para reproducir archivos de audio."
             try:
@@ -225,6 +226,65 @@ class MotorRadarSonoro:
         objetivo_mover["x"] = x
         objetivo_mover["y"] = y
 
+    def guardar_escena_json(self, ruta_json: str, tiempo_captura_s: float = 0.65) -> tuple[bool, str]:
+        """Guarda el paisaje sonoro actual (nodos, coordenadas, MIDI/audios y parámetros) en JSON."""
+        datos = {
+            "version": 1,
+            "modo_espacio": self.modo_espacio,
+            "factor_amplitud": self.factor_amplitud,
+            "radio_captura": self.radio_captura,
+            "tiempo_captura_s": tiempo_captura_s,
+            "objetivos": [
+                {
+                    "x": round(obj["x"], 4),
+                    "y": round(obj["y"], 4),
+                    "ruta_audio": obj.get("ruta_audio"),
+                    "preset_midi": obj.get("preset_midi", "C4"),
+                }
+                for obj in self.objetivos
+            ],
+        }
+        try:
+            with open(ruta_json, "w", encoding="utf-8") as archivo:
+                json.dump(datos, archivo, indent=2, ensure_ascii=False)
+            return True, f"Escena guardada ({len(self.objetivos)} nodos)."
+        except Exception as err:
+            return False, f"Error al guardar escena: {err}"
+
+    def cargar_escena_json(self, ruta_json: str) -> tuple[bool, str, float]:
+        """Carga un paisaje sonoro desde un archivo JSON y devuelve `(ok, mensaje, tiempo_captura_s)`."""
+        try:
+            with open(ruta_json, "r", encoding="utf-8") as archivo:
+                datos = json.load(archivo)
+        except Exception as err:
+            return False, f"No se pudo leer el archivo JSON: {err}", 0.65
+
+        self.limpiar_todos_objetivos()
+        self.objetivos_encontrados = 0
+
+        modo = datos.get("modo_espacio", "2D")
+        if modo in ("2D", "1D_VERTICAL", "1D_HORIZONTAL"):
+            self.modo_espacio = modo
+        self.factor_amplitud = max(0.50, min(1.20, float(datos.get("factor_amplitud", 0.85))))
+        self.radio_captura = max(0.08, min(0.32, float(datos.get("radio_captura", 0.16))))
+        tiempo_cap = max(0.0, min(2.5, float(datos.get("tiempo_captura_s", 0.65))))
+
+        avisos = []
+        for item in datos.get("objetivos", [])[: self.MAX_OBJETIVOS]:
+            ok, msg = self.agregar_objetivo(
+                x=float(item.get("x", 0.0)),
+                y=float(item.get("y", 0.0)),
+                ruta_audio=item.get("ruta_audio"),
+                preset_midi=item.get("preset_midi", "C4"),
+            )
+            if not ok:
+                avisos.append(msg)
+
+        resumen = f"Cargados {len(self.objetivos)} nodos."
+        if avisos:
+            resumen += " (" + "; ".join(avisos) + ")"
+        return True, resumen, tiempo_cap
+
     def _coordenada_aleatoria_libre(self) -> tuple[float, float]:
         """Busca una coordenada aleatoria separada al menos `0.32` de los nodos actuales."""
         for _ in range(15):
@@ -235,6 +295,7 @@ class MotorRadarSonoro:
         nx = random.uniform(-self.limite_x, self.limite_x) if self.limite_x > 0 else 0.0
         ny = random.uniform(-self.limite_y, self.limite_y) if self.limite_y > 0 else 0.0
         return nx, ny
+
     def evaluar_espacio(self, cursor_x: float, cursor_y: float, busqueda_activa: bool) -> dict:
         """Evalúa la posición de la muñeca frente a todos los objetivos sembrados."""
         if not self.objetivos:
@@ -368,3 +429,4 @@ class MotorRadarSonoro:
             vel = max(1, min(127, int(vel_base * vol_master)))
             dur = 0.14 if len(notas) > 1 else 0.10
             self.midi.tocar_notas(notas, velocidad=vel, duracion=dur)
+
