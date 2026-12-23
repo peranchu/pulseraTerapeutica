@@ -262,13 +262,13 @@ class CabeceraGlobal:
             else:
                 color = ACCENT_GREEN
 
-            if pct_estable >= 80:
+            if pct_estable >= 75:
                 activas = 4
-            elif pct_estable >= 55:
+            elif pct_estable >= 50:
                 activas = 3
-            elif pct_estable >= 30:
+            elif pct_estable >= 25:
                 activas = 2
-            elif pct_estable > 8:
+            elif pct_estable > 5:
                 activas = 1
             else:
                 activas = 0

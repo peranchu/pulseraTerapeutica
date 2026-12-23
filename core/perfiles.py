@@ -124,12 +124,18 @@ class GestorPerfiles:
 
     @classmethod
     def eliminar(cls, nombre: str) -> bool:
-        """Elimina permanentemente el archivo JSON asociado al perfil `nombre`."""
+        """Elimina permanentemente el archivo JSON del perfil `nombre` y su historial clínico."""
+        from core.registro_clinico import RegistradorClinico
+
         ruta = cls._ruta_archivo(nombre)
+        eliminado = False
         if os.path.exists(ruta):
             try:
                 os.remove(ruta)
-                return True
+                eliminado = True
             except Exception as err:
                 print(f"[ERROR PERFILES] No se pudo eliminar '{nombre}': {err}")
-        return False
+
+        RegistradorClinico.eliminar_historial_paciente(nombre)
+        return eliminado
+

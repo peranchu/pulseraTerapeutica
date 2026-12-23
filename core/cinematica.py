@@ -63,8 +63,7 @@ class ProcesadorCinematico:
         self.inv_horizontal = False
         self.modo_ejes      = "2D"       # "2D", "VERTICAL", "HORIZONTAL"
         self.efecto_haptico = 1          # 1: Golpe firme (DRV2605L)
-        self.muneca         = "DERECHA"  # "DERECHA" o "IZQUIERDA"
-
+       
     def iniciar_grabacion_rango(self):
         """
         Inicia el barrido continuo de rango articular, reiniciando los topes a un umbral

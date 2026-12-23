@@ -72,20 +72,21 @@ class VistaHistorial:
 
         self.fila_kpis = ft.Row(spacing=12)
         self.lista_sesiones_ui = ft.Column(spacing=8, scroll=ft.ScrollMode.AUTO, height=450)
+        
     def construir(self, paciente_activo: str | None = None) -> ft.Column:
         """Sincroniza el desplegable de pacientes y construye la vista completa de Historial."""
-        if paciente_activo:
-            self.paciente_seleccionado = paciente_activo
-
         pacientes_perfiles = set(GestorPerfiles.listar())
         pacientes_hist = set(RegistradorClinico.listar_pacientes_con_historial())
-        todos = sorted(pacientes_perfiles | pacientes_hist | {self.paciente_seleccionado})
+        todos = sorted(pacientes_perfiles | pacientes_hist)
         if not todos:
             todos = ["Sin perfil"]
 
-        self.dd_paciente.options = [ft.dropdown.Option(p) for p in todos]
-        if self.paciente_seleccionado not in todos:
+        if paciente_activo and paciente_activo in todos:
+            self.paciente_seleccionado = paciente_activo
+        elif self.paciente_seleccionado not in todos:
             self.paciente_seleccionado = todos[0]
+
+        self.dd_paciente.options = [ft.dropdown.Option(p) for p in todos]
         self.dd_paciente.value = self.paciente_seleccionado
 
         self._refrescar_datos()

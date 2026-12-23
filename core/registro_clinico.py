@@ -103,6 +103,7 @@ class RegistradorClinico:
             "modo_ejes": getattr(cinematica, "modo_ejes", "2D"),
             "notas": "",
         }
+        
     def registrar_muestra(self, cinematica):
         """
         Procesa una muestra instantánea (~50 Hz) de `cinematica` para actualizar
@@ -115,10 +116,10 @@ class RegistradorClinico:
         dt = max(ahora - self._t_ultima_muestra, 1e-3)
         self._t_ultima_muestra = ahora
 
-        pitch = float(getattr(cinematica, "pitch_rel", 0.0))
-        roll = float(getattr(cinematica, "roll_rel", 0.0))
-        norm_x = float(getattr(cinematica, "norm_x", 0.0))
-        norm_y = float(getattr(cinematica, "norm_y", 0.0))
+        pitch = float(getattr(cinematica, "grados_vertical", 0.0))
+        roll = float(getattr(cinematica, "grados_horizontal", 0.0))
+        norm_x = float(getattr(cinematica, "horizontal_norm", 0.0))
+        norm_y = float(getattr(cinematica, "vertical_norm", 0.0))
 
         # Actualizar extremos articulares en grados
         if pitch > self._max_arriba:
@@ -145,6 +146,7 @@ class RegistradorClinico:
 
         self._prev_pitch = pitch
         self._prev_roll = roll
+
 
     def finalizar_y_guardar(self) -> dict | None:
         """
@@ -238,6 +240,18 @@ class RegistradorClinico:
         if len(filtradas) != len(sesiones):
             cls._guardar_sesiones(paciente, filtradas)
             return True
+        return False
+
+    @classmethod
+    def eliminar_historial_paciente(cls, paciente: str) -> bool:
+        """Elimina por completo el archivo JSON de historial clínico de un paciente."""
+        ruta = cls._ruta_historial(paciente)
+        if ruta.exists():
+            try:
+                ruta.unlink()
+                return True
+            except Exception:
+                return False
         return False
 
     @staticmethod

@@ -35,6 +35,6 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    version='C:/Users/n0rin/AppData/Local/Temp/e2f51c35-6c93-47ff-8d97-8927f6bd6721',
+    version='C:/Users/n0rin/AppData/Local/Temp/8614bf5d-a82f-4d63-958d-685b30fdab5b',
     icon=['icon.ico'],
 )
