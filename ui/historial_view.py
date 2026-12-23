@@ -256,9 +256,8 @@ class VistaHistorial:
                     f"Duración: {s.get('duracion_s', 0)} s  •  "
                     f"Activo: {s.get('pct_tiempo_activo', 0)} %  •  "
                     f"Fluidez: {s.get('fluidez_pct', 0)} %  •  "
-                    f"Vel. media: {s.get('velocidad_media_deg_s', 0)} °/s  •  "
-                    f"Muñeca: {s.get('muneca', 'DERECHA')}"
-                )
+                    f"Vel. media: {s.get('velocidad_media_deg_s', 0)} °/s"
+                )                                
 
                 filas.append(
                     ft.Container(

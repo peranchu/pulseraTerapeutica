@@ -3,7 +3,8 @@ Actividad 2: Eco Rítmico Terapeuta -> Paciente (ui/actividades/eco_ritmico.py).
 
 Implementa un ejercicio terapéutico interactivo de imitación y memoria auditivo-motora
 (Call & Response) con filtro anti-rebote de 180 ms, notas MIDI configurables por el
-terapeuta para ambos participantes y dos modos clínicos de evaluación:
+terapeuta para ambos participantes, integración con el registrador clínico automático
+(`notificar_inicio_actividad` / `notificar_fin_actividad`) y dos modos clínicos de evaluación:
 - Modo CONTEO (Cantidad): Evalúa exclusivamente que el paciente ejecute el mismo
   número de golpes que envió el terapeuta, a su propio ritmo y sin penalizar pausas.
 - Modo RITMO (Silencios / IOI): Evalúa la precisión temporal reproduciendo los intervalos
@@ -20,7 +21,7 @@ from ui.theme import (
     EFECTOS_HAPTICOS, COLORES_LED
 )
 
-# Catálogo de notas MIDI habituales en musicoterapia y percusión/melodía DAW
+#: Catálogo de notas MIDI habituales en musicoterapia y percusión/melodía DAW.
 NOTAS_MIDI_ECO = [
     ("36", "C2 (36) - Bombo / Grave"),
     ("48", "C3 (48) - Do3"),
@@ -36,30 +37,10 @@ NOTAS_MIDI_ECO = [
     ("76", "E5 (76) - Mi5 Campana"),
 ]
 
+
 class EcoRitmico(ActividadBase):
     """
     Ejercicio terapéutico de imitación de patrones rítmicos por turnos (Call & Response).
-
-    Attributes:
-        id_actividad (str): Identificador único interno ('eco_ritmico').
-        titulo (str): Etiqueta visible en el selector superior de actividades.
-        icono (str): Icono de Flet asociado a la actividad.
-        fase (str): Estado actual ('ESPERA', 'TERAPEUTA', 'PACIENTE', 'RESULTADO').
-        tarea_timeout (asyncio.Task | None): Tarea asíncrona para cambio automático de turno.
-        tiempos_terapeuta (list[float]): Marcas monotónicas (s) de pulsos del terapeuta.
-        tiempos_paciente (list[float]): Marcas monotónicas (s) de golpes del paciente.
-        ultimo_pulso_terapeuta (float): Instante del último pulso válido (filtro anti-rebote).
-        debounce_s (float): Tiempo mínimo entre pulsaciones válidas (0.18 s) para evitar rebotes.
-        modo_evaluacion (str): Criterio activo ('CONTEO' o 'RITMO').
-        nota_terapeuta (int): Número de nota MIDI enviada cuando pulsa el terapeuta (defecto: 60).
-        nota_paciente (int): Número de nota MIDI enviada cuando responde el paciente (defecto: 67).
-        pausa_cambio_turno (float): Silencio requerido (s) para ceder el turno al paciente.
-        eje_control (str): Eje articular evaluado ('VERTICAL' o 'HORIZONTAL').
-        umbral_disparo (float): Fracción del rango calibrado para registrar golpe (0.30 a 0.95).
-        tolerancia_ms (int): Margen temporal de referencia en ms para modo 'RITMO'.
-        gesto_armado (bool): Bandera de histéresis para evitar disparos múltiples del sensor.
-        secuencias_completadas (int): Contador acumulado de secuencias finalizadas.
-        precisiones_sesion (list[float]): Historial porcentual de precisión en la sesión.
     """
 
     id_actividad = "eco_ritmico"
@@ -177,6 +158,7 @@ class EcoRitmico(ActividadBase):
             options=[ft.dropdown.Option(key=k, text=txt) for k, txt in NOTAS_MIDI_ECO],
             on_select=self._on_cambiar_notas_midi
         )
+
         # Banner informativo de fase activa
         self.txt_estado_turno = ft.Text(
             "ESPERANDO PATRÓN DEL TERAPEUTA",
@@ -211,7 +193,6 @@ class EcoRitmico(ActividadBase):
         self.txt_stat_ultima = ft.Text("-- %", size=24, weight=ft.FontWeight.BOLD, color=TEXT_MUTED, font_family="Consolas")
         self.txt_stat_media = ft.Text("-- %", size=24, weight=ft.FontWeight.BOLD, color=TEXT_MUTED, font_family="Consolas")
         self.txt_stat_secuencias = ft.Text("0", size=24, weight=ft.FontWeight.BOLD, color=TEXT_MUTED, font_family="Consolas")
-
     def construir(self) -> ft.Row:
         """
         Ensambla y devuelve la interfaz de dos columnas del Eco Rítmico.
@@ -281,6 +262,7 @@ class EcoRitmico(ActividadBase):
         )
 
         return ft.Row(controls=[panel_izquierdo, panel_derecho], spacing=16, vertical_alignment=ft.CrossAxisAlignment.START)
+
     def set_conectado(self, estado: bool):
         """
         Habilita a todo color o atenúa en escala de grises los controles según el enlace BLE.
@@ -338,6 +320,7 @@ class EcoRitmico(ActividadBase):
             self.tarea_timeout.cancel()
         self.tarea_timeout = None
         self.fase = "ESPERA"
+        self.secuencias_completadas = 0
         self.tiempos_terapeuta.clear()
         self.tiempos_paciente.clear()
         if self.conectado and self.ble:
@@ -362,8 +345,9 @@ class EcoRitmico(ActividadBase):
 
     async def _on_pulsar_terapeuta(self, e):
         """
-        Registra un pulso enviado por el musicoterapeuta aplicando filtro anti-rebote (180 ms)
-        y reinicia el temporizador silencioso para ceder el turno al paciente.
+        Registra un pulso enviado por el musicoterapeuta aplicando filtro anti-rebote (180 ms),
+        inicia el registro clínico en el primer pulso y reinicia el temporizador silencioso
+        para ceder el turno al paciente.
 
         Args:
             e (ft.ControlEvent | None): Evento de clic o None si proviene de barra espaciadora.
@@ -376,6 +360,8 @@ class EcoRitmico(ActividadBase):
             return
 
         if self.fase in ("ESPERA", "RESULTADO"):
+            if self.secuencias_completadas == 0:
+                self.notificar_inicio_actividad()
             self.tiempos_terapeuta.clear()
             self.tiempos_paciente.clear()
             self.fase = "TERAPEUTA"
@@ -403,7 +389,6 @@ class EcoRitmico(ActividadBase):
         if self.tarea_timeout and not self.tarea_timeout.done():
             self.tarea_timeout.cancel()
         self.tarea_timeout = self.page.run_task(self._esperar_cambio_turno)
-
     async def _esperar_cambio_turno(self):
         """
         Espera `pausa_cambio_turno` segundos de silencio tras el último toque del terapeuta
@@ -425,6 +410,7 @@ class EcoRitmico(ActividadBase):
                 self.page.update()
         except asyncio.CancelledError:
             pass
+
     def actualizar_cursor(self):
         """
         Actualiza la barra de recorrido en vivo y detecta los golpes del paciente
@@ -564,10 +550,12 @@ class EcoRitmico(ActividadBase):
         self.fila_nodos_golpes.controls = nodos
 
     async def _on_cancelar_secuencia(self, e):
-        """Cancela la secuencia actual, limpia registros y devuelve el LED a verde."""
+        """Cancela la secuencia actual, guarda el registro clínico acumulado y devuelve el LED a verde."""
+        self.notificar_fin_actividad()
         if self.tarea_timeout and not self.tarea_timeout.done():
             self.tarea_timeout.cancel()
         self.fase = "ESPERA"
+        self.secuencias_completadas = 0
         self.tiempos_terapeuta.clear()
         self.tiempos_paciente.clear()
         self.btn_enviar_pulso.disabled = not self.conectado

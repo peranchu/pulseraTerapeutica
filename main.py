@@ -7,6 +7,10 @@ Inicializa la interfaz gráfica en Flet, los gestores de comunicación Bluetooth
 (BLE) y salida MIDI, el procesador cinemático de 6 grados de libertad, el registrador
 clínico automático de sesiones y coordina la navegación entre las vistas principales
 ('Calibración', 'Actividades' e 'Historial').
+
+Incluye resolución de recursos empaquetados (`sys._MEIPASS`) e identificador de proceso
+de Windows (`AppUserModelID`) para mostrar el icono corporativo en la ventana y barra
+de tareas tanto en desarrollo como en el ejecutable `.exe`.
 """
 
 import asyncio
@@ -15,12 +19,6 @@ import ctypes
 import os
 import sys
 import flet as ft
-
-def resolver_ruta_recurso(ruta_relativa: str) -> str:
-    """Devuelve la ruta absoluta del recurso tanto en desarrollo como dentro del .exe."""
-    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(base, ruta_relativa)
-
 
 from core.ble_manager import GestorBLE
 from core.cinematica import ProcesadorCinematico
@@ -33,6 +31,22 @@ from ui.cabecera_global import CabeceraGlobal
 from ui.monitor_view import VistaCalibracion
 from ui.actividades_view import VistaActividades
 from ui.historial_view import VistaHistorial
+
+
+def resolver_ruta_recurso(ruta_relativa: str) -> str:
+    """
+    Resuelve la ruta absoluta de un recurso adjunto (como `icon.ico`), siendo
+    compatible tanto con la ejecución normal en Python como dentro del directorio
+    temporal `sys._MEIPASS` creado por PyInstaller / `flet pack`.
+
+    Args:
+        ruta_relativa (str): Ruta relativa desde la raíz del proyecto.
+
+    Returns:
+        str: Ruta absoluta lista para ser consumida por Flet o el sistema operativo.
+    """
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, ruta_relativa)
 
 
 def main(page: ft.Page):
@@ -55,6 +69,7 @@ def main(page: ft.Page):
     page.window.min_width = 1220
     page.window.min_height = 820
 
+    # Instanciación de motores centrales de procesamiento y persistencia
     cinematica = ProcesadorCinematico()
     midi = GestorMIDI()
     registrador = RegistradorClinico()
@@ -62,6 +77,7 @@ def main(page: ft.Page):
     vista_actual = "calibracion"
     contenedor_cuerpo = ft.Container(expand=True)
 
+    # Controles de la barra de conexión Bluetooth Low Energy (BLE)
     dd_ble = ft.Dropdown(
         label="Pulsera BLE",
         expand=True,
@@ -116,19 +132,26 @@ def main(page: ft.Page):
             contenedor_cuerpo.content = vista_historial.construir(cabecera.paciente_actual)
 
     def al_cambiar_vista(nueva_vista: str):
-        """Alterna entre 'calibracion', 'juegos' e 'historial' deteniendo actividades previas."""
+        """
+        Alterna entre 'calibracion', 'juegos' e 'historial'.
+        Cierra síncronamente el registro clínico antes de leer el historial para
+        garantizar que la sesión recién terminada aparezca reflejada al instante.
+        """
         nonlocal vista_actual
         vista_actual = nueva_vista
         if nueva_vista == "calibracion":
+            vista_actividades.cerrar_registro_actual()
             page.run_task(vista_actividades.detener_todo)
             contenedor_cuerpo.content = vista_calibracion.construir()
         elif nueva_vista == "juegos":
             contenedor_cuerpo.content = vista_actividades.construir()
         elif nueva_vista == "historial":
+            vista_actividades.cerrar_registro_actual()
             page.run_task(vista_actividades.detener_todo)
             contenedor_cuerpo.content = vista_historial.construir(cabecera.paciente_actual)
         page.update()
 
+    # Inicialización de cabecera global y vistas principales
     cabecera = CabeceraGlobal(page, cinematica, al_cambiar_perfil, al_cambiar_vista)
     vista_calibracion = VistaCalibracion(page, cinematica, cabecera, ble, midi)
     vista_actividades = VistaActividades(
@@ -192,6 +215,7 @@ def main(page: ft.Page):
         content=ft.Row(controls=[dd_ble, btn_scan, btn_conn], spacing=12),
     )
 
+    # Autoconexión inicial con puerto MIDI virtual y renderizado de vista por defecto
     midi.autoconectar_loopmidi()
     contenedor_cuerpo.content = vista_calibracion.construir()
 

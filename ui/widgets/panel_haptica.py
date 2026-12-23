@@ -3,7 +3,8 @@ Subtarjeta reutilizable para pruebas de vibración háptica y LED RGB (ui/widget
 
 Permite al terapeuta seleccionar un efecto de la ROM del controlador DRV2605L y un color
 para los LEDs WS2812B, disparando pulsos de prueba (cmd BLE 0x01) o fijando iluminación
-ambiental continua (cmd BLE 0x03) en la pulsera.
+ambiental continua (cmd BLE 0x03) en la pulsera, y sincronizando ambos ajustes con el
+perfil del paciente.
 """
 
 import flet as ft
@@ -20,12 +21,15 @@ class PanelHaptica:
         Inicializa los controles del panel háptico en estado deshabilitado (gris).
 
         Args:
-            cinematica (ProcesadorCinematico): Referencia para almacenar el efecto preferido del perfil.
+            cinematica (ProcesadorCinematico): Referencia para almacenar el efecto y color del perfil.
             ble (GestorBLE): Cliente Bluetooth Low Energy para enviar tramas binarias de control.
             titulo (str, opcional): Encabezado de la subtarjeta (personalizable según la vista).
         """
         self.cinematica = cinematica
         self.ble = ble
+
+        if not hasattr(self.cinematica, "color_led"):
+            self.cinematica.color_led = "Cian Terapia"
 
         self.lbl_titulo = ft.Text(titulo, size=12, weight=ft.FontWeight.BOLD, color=TEXT_MUTED)
         self.dd_efecto_haptico = ft.Dropdown(
@@ -44,8 +48,9 @@ class PanelHaptica:
             disabled=True,
             border_color=BORDER_SUBTLE,
             text_size=13,
-            value="Cian Terapia",
+            value=self.cinematica.color_led,
             options=[ft.dropdown.Option(c) for c in COLORES_LED.keys()],
+            on_select=self._al_cambiar_color
         )
         self.btn_probar_pulso = ft.FilledButton(
             "Probar Pulso",
@@ -108,13 +113,20 @@ class PanelHaptica:
             )
 
     def sincronizar_perfil(self):
-        """Actualiza el desplegable de efecto vibratorio tras cargar un perfil de paciente."""
+        """Actualiza los desplegables de efecto vibratorio y color LED tras cargar un perfil."""
         self.dd_efecto_haptico.value = str(self.cinematica.efecto_haptico)
+        color = getattr(self.cinematica, "color_led", "Cian Terapia")
+        self.dd_color_led.value = color if color in COLORES_LED else "Cian Terapia"
 
     def _al_cambiar_efecto(self, e):
         """Guarda el ID de efecto vibratorio seleccionado en el estado cinemático actual."""
         if self.dd_efecto_haptico.value:
             self.cinematica.efecto_haptico = int(self.dd_efecto_haptico.value)
+
+    def _al_cambiar_color(self, e):
+        """Guarda el color LED seleccionado en el estado cinemático actual."""
+        if self.dd_color_led.value:
+            self.cinematica.color_led = self.dd_color_led.value
 
     async def _on_probar_pulso(self, e):
         """Envía por BLE la orden 0x01 para ejecutar un pulso háptico y destello RGB inmediato."""

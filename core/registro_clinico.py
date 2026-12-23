@@ -100,7 +100,6 @@ class RegistradorClinico:
             "fecha_hora": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "id_actividad": id_actividad,
             "actividad": titulo_actividad,
-            "muneca": getattr(cinematica, "muneca", "DERECHA"),
             "modo_ejes": getattr(cinematica, "modo_ejes", "2D"),
             "notas": "",
         }
@@ -296,7 +295,7 @@ class RegistradorClinico:
             return False, "No hay sesiones para exportar."
 
         columnas = [
-            "fecha_hora", "paciente", "actividad", "muneca", "modo_ejes",
+            "fecha_hora", "paciente", "actividad", "modo_ejes",
             "duracion_s", "amplitud_vertical_deg", "max_abajo_deg", "max_arriba_deg",
             "amplitud_horizontal_deg", "max_izquierda_deg", "max_derecha_deg",
             "pct_tiempo_activo", "velocidad_media_deg_s", "fluidez_pct", "notas",

@@ -3,7 +3,8 @@ Clase base abstracta para ejercicios terapéuticos (ui/actividades/base.py).
 
 Establece la interfaz estándar que todo ejercicio debe implementar para integrarse
 en el contenedor `VistaActividades`, garantizando limpieza de recursos (tareas en
-segundo plano, notas MIDI y LEDs) al cambiar de actividad o desconectar la pulsera.
+segundo plano, notas MIDI y LEDs) y cierre de sesiones clínicas al detener el
+ejercicio, cambiar de actividad o desconectar la pulsera.
 """
 
 import flet as ft
@@ -23,6 +24,8 @@ class ActividadBase:
         midi (GestorMIDI | None): Controlador de salida MIDI hacia el DAW.
         conectado (bool): Estado actual de enlace BLE con la pulsera.
         activa (bool): Indica si esta actividad es la que está visible en pantalla.
+        on_iniciar_registro (Callable | None): Callback invocado al pulsar Iniciar en el ejercicio.
+        on_detener_registro (Callable | None): Callback invocado al detener o finalizar el ejercicio.
     """
 
     id_actividad: str = "base"
@@ -45,6 +48,18 @@ class ActividadBase:
         self.midi = midi
         self.conectado = False
         self.activa = False
+        self.on_iniciar_registro = None
+        self.on_detener_registro = None
+
+    def notificar_inicio_actividad(self):
+        """Notifica al contenedor que el usuario ha pulsado el botón de inicio del ejercicio."""
+        if callable(self.on_iniciar_registro):
+            self.on_iniciar_registro(self)
+
+    def notificar_fin_actividad(self):
+        """Notifica al contenedor que el ejercicio se ha detenido y debe guardarse su sesión."""
+        if callable(self.on_detener_registro):
+            self.on_detener_registro(self)
 
     def construir(self) -> ft.Control:
         """
@@ -62,8 +77,9 @@ class ActividadBase:
     async def detener(self):
         """
         Se invoca al cambiar a otra actividad, cambiar a la pestaña de Calibración
-        o desconectar la pulsera, deteniendo bucles y silenciando estímulos activos.
+        o desconectar la pulsera, cerrando el registro clínico y silenciando estímulos.
         """
+        self.notificar_fin_actividad()
         self.activa = False
 
     def set_conectado(self, estado: bool):

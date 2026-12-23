@@ -487,19 +487,22 @@ class RadarSonoro(ActividadBase):
             await self.ble.enviar_comando_control(cmd=0x01, efecto=1, bpm=0, r=0, g=220, b=40)
 
     async def _on_toggle_busqueda(self, e):
-        """Inicia o pausa la exploración espacial."""
         if not self.conectado:
             return
         self.busqueda_activa = not self.busqueda_activa
         self._inicio_en_diana = 0.0
         self._id_en_captura = None
         self._zona_anterior = -1
-        if not self.busqueda_activa:
+        if self.busqueda_activa:
+            self.notificar_inicio_actividad()  # <-- AÑADIR ESTA LÍNEA
+        else:
+            self.notificar_fin_actividad()     # <-- AÑADIR ESTA LÍNEA
             self.motor.detener_todos_audios()
             if self.ble:
                 await self.ble.enviar_comando_control(cmd=0x00, efecto=0, bpm=0, r=0, g=0, b=0)
         self._actualizar_boton_iniciar()
         self.page.update()
+   
 
     async def _on_toggle_led_guia(self, e):
         """Apaga el destello guía si se desactiva el checkbox durante la sesión."""

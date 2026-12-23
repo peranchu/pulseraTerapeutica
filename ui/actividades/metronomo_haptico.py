@@ -283,7 +283,7 @@ class MetronomoHaptico(ActividadBase):
         await super().detener()
 
     def _on_toggle_marcha(self, e):
-        """Arranca o detiene el reloj del metrónomo háptico."""
+        """Arranca o detiene el reloj del metrónomo háptico y gestiona su registro clínico."""
         if not self.conectado:
             return
         if not self.en_marcha:
@@ -292,11 +292,13 @@ class MetronomoHaptico(ActividadBase):
             self.gesto_armado = True
             self.txt_feedback_golpe.value = "● Escuchando ritmo: mueve la muñeca en cada pulso..."
             self.txt_feedback_golpe.color = ACCENT_CYAN
+            self.notificar_inicio_actividad()
             self.tarea_reloj = self.page.run_task(self._bucle_reloj)
         else:
             self.page.run_task(self.detener)
         self._actualizar_boton_marcha()
         self.page.update()
+    
 
     async def _bucle_reloj(self):
         """Tarea asíncrona de alta precisión que dispara los pulsos hápticos, LED y MIDI."""

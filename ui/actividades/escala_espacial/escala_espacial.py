@@ -307,9 +307,15 @@ class EscalaEspacial(ActividadBase):
             await self.ble.enviar_comando_control(cmd=0x03, efecto=0, bpm=0, r=r, g=g, b=b)
 
     async def _on_toggle_instrumento(self, e):
+        """Activa o silencia el instrumento espacial y abre o cierra su sesión clínica."""
         if not self.conectado:
             return
         self.instrumento_activo = not self.instrumento_activo
+        if self.instrumento_activo:
+            self.notificar_inicio_actividad()
+        else:
+            self.notificar_fin_actividad()
+
         self.indice_peldaño_actual = -1
         self.indice_peldaño_candidato = -1
         self._ultima_intensidad_cc = -1
@@ -322,6 +328,7 @@ class EscalaEspacial(ActividadBase):
         if not self.instrumento_activo and self.ble:
             await self.ble.enviar_comando_control(cmd=0x03, efecto=0, bpm=0, r=52, g=211, b=153)
         self.page.update()
+    
 
     def _on_toggle_diana(self, e):
         self.motor.modo_diana_activo = not self.motor.modo_diana_activo

@@ -4,8 +4,9 @@ Vista contenedor de Actividades Musicales Terapéuticas (ui/actividades_view.py)
 Orquesta la pestaña 'Actividades' mediante una barra superior de botones píldora
 que permite alternar entre los distintos ejercicios terapéuticos registrados en el
 paquete `ui/actividades/`. Integra además el `RegistradorClinico` para grabar
-automáticamente métricas objetivas (rango articular, fluidez motora y tiempo activo)
-durante cada ejercicio y guardarlas en el historial del paciente al detener o cambiar.
+métricas objetivas (rango articular, fluidez motora y tiempo activo) únicamente
+mientras el ejercicio está en marcha (desde que se pulsa su botón Iniciar hasta
+que se pulsa Detener o se cambia de actividad/vista).
 """
 
 import flet as ft
@@ -18,7 +19,8 @@ from ui.actividades.radar_sonoro import RadarSonoro
 
 class VistaActividades:
     """
-    Orquestador principal de la pestaña 'Actividades' con registro clínico automático.
+    Orquestador principal de la pestaña 'Actividades' con registro clínico controlado
+    por el inicio y detención real de cada ejercicio.
     """
 
     def __init__(
@@ -31,15 +33,15 @@ class VistaActividades:
         obtener_paciente=None,
     ):
         """
-        Inicializa el catálogo de ejercicios terapéuticos y el enlace con el registrador clínico.
+        Inicializa el catálogo de ejercicios terapéuticos y conecta sus hooks de registro.
 
         Args:
-            page (ft.Page): Página principal de Flet.
+            page (ft.Page): Página principal de Flet para refrescos de interfaz.
             cinematica (ProcesadorCinematico): Motor cinemático con ángulos y topes calibrados.
-            ble (GestorBLE): Gestor de comunicación Bluetooth con la pulsera.
-            midi (GestorMIDI, opcional): Gestor de salida MIDI hacia el DAW.
-            registrador (RegistradorClinico, opcional): Acumulador de métricas clínicas.
-            obtener_paciente (Callable[[], str], opcional): Función que devuelve el paciente activo.
+            ble (GestorBLE): Gestor de comunicación Bluetooth Low Energy con la pulsera.
+            midi (GestorMIDI, opcional): Gestor de salida MIDI hacia el DAW o sintetizador.
+            registrador (RegistradorClinico, opcional): Acumulador de métricas clínicas por sesión.
+            obtener_paciente (Callable[[], str], opcional): Callback que devuelve el paciente activo.
         """
         self.page = page
         self.cinematica = cinematica
@@ -49,14 +51,20 @@ class VistaActividades:
         self.obtener_paciente = obtener_paciente
         self.conectado = False
 
+        # Registro ordenado de las actividades terapéuticas disponibles
         self.actividades = [
             MetronomoHaptico(page, cinematica, ble, midi),
             EcoRitmico(page, cinematica, ble, midi),
             EscalaEspacial(page, cinematica, ble, midi),
             RadarSonoro(page, cinematica, ble, midi),
         ]
+        for act in self.actividades:
+            act.on_iniciar_registro = self._on_actividad_iniciada
+            act.on_detener_registro = self._on_actividad_detenida
+
         self.actividad_actual = self.actividades[0]
 
+        # Botones píldora superiores para conmutar de ejercicio
         self.botones_selector: dict[str, ft.FilledButton] = {}
         for act in self.actividades:
             btn = ft.FilledButton(
@@ -70,27 +78,47 @@ class VistaActividades:
         self.contenedor_ejercicio = ft.Container(expand=True)
         self._actualizar_estilos_selector()
 
-    def _iniciar_registro_si_procede(self):
-        """Abre una sesión de registro clínico si hay pulsera conectada y actividad visible."""
-        if self.registrador and self.conectado and self.actividad_actual and self.actividad_actual.activa:
+    def _on_actividad_iniciada(self, actividad):
+        """
+        Inicia el registro clínico cuando el usuario pulsa el botón Iniciar del ejercicio.
+
+        Args:
+            actividad (ActividadBase): Ejercicio que acaba de ponerse en marcha.
+        """
+        if self.registrador and self.conectado:
             paciente = self.obtener_paciente() if self.obtener_paciente else "Sin perfil"
             self.registrador.iniciar_sesion(
                 paciente=paciente,
-                id_actividad=self.actividad_actual.id_actividad,
-                titulo_actividad=self.actividad_actual.titulo,
+                id_actividad=actividad.id_actividad,
+                titulo_actividad=actividad.titulo,
                 cinematica=self.cinematica,
             )
 
-    def _cerrar_registro_si_procede(self):
-        """Guarda en disco la sesión clínica acumulada si había una sesión en curso."""
+    def _on_actividad_detenida(self, actividad=None):
+        """
+        Finaliza y guarda en disco la sesión clínica en curso cuando el usuario pulsa
+        Detener en el ejercicio o abandona la vista con el ejercicio activo.
+        """
         if self.registrador and self.registrador.sesion_activa:
             self.registrador.finalizar_y_guardar()
 
+    def cerrar_registro_actual(self):
+        """
+        Método público invocado por `main.py` antes de cambiar de pestaña para garantizar
+        que los datos de la sesión queden escritos en disco antes de leer el historial.
+        """
+        self._on_actividad_detenida()
+
     def construir(self) -> ft.Column:
-        """Ensambla la barra superior de selección de ejercicios y el área central dinámica."""
+        """
+        Ensambla la barra superior de selección de ejercicios y el área central dinámica.
+        No inicia grabación pasiva al entrar; espera a que se pulse Iniciar en el ejercicio.
+
+        Returns:
+            ft.Column: Estructura principal de la pestaña 'Actividades'.
+        """
         self.set_conectado(self.conectado)
         self.actividad_actual.activar()
-        self._iniciar_registro_si_procede()
         self.contenedor_ejercicio.content = self.actividad_actual.construir()
 
         barra_selector = ft.Container(
@@ -112,7 +140,7 @@ class VistaActividades:
         )
 
     def _actualizar_estilos_selector(self):
-        """Resalta en cian la actividad activa y atenúa el resto."""
+        """Resalta en azul cian la píldora de la actividad activa y atenúa el resto."""
         for act in self.actividades:
             btn = self.botones_selector[act.id_actividad]
             es_activa = (act.id_actividad == self.actividad_actual.id_actividad)
@@ -130,47 +158,69 @@ class VistaActividades:
                 )
 
     async def _seleccionar_actividad(self, nueva_actividad):
-        """Cierra el registro de la actividad saliente y abre el de la nueva actividad."""
+        """
+        Detiene el ejercicio actual (cerrando su registro clínico si estaba activo)
+        y muestra la nueva actividad seleccionada en espera de ser iniciada.
+
+        Args:
+            nueva_actividad (ActividadBase): Instancia del ejercicio elegido por el usuario.
+        """
         if nueva_actividad.id_actividad == self.actividad_actual.id_actividad:
             return
 
-        self._cerrar_registro_si_procede()
+        self._on_actividad_detenida()
         await self.actividad_actual.detener()
 
         self.actividad_actual = nueva_actividad
         self.actividad_actual.set_conectado(self.conectado)
         self.actividad_actual.activar()
-        self._iniciar_registro_si_procede()
 
         self._actualizar_estilos_selector()
         self.contenedor_ejercicio.content = self.actividad_actual.construir()
         self.page.update()
 
     async def detener_todo(self):
-        """Guarda el registro clínico pendiente y detiene de forma segura el ejercicio activo."""
-        self._cerrar_registro_si_procede()
+        """
+        Guarda cualquier registro clínico pendiente y detiene de forma segura el ejercicio
+        activo (usado al salir de la pestaña 'Actividades' o desconectar la pulsera BLE).
+        """
+        self._on_actividad_detenida()
         await self.actividad_actual.detener()
 
     def set_conectado(self, estado: bool):
-        """Propaga el estado BLE y gestiona la apertura/cierre del registro clínico."""
+        """
+        Propaga el estado de conexión BLE a todos los ejercicios y cierra el registro
+        clínico si se pierde la conexión Bluetooth.
+
+        Args:
+            estado (bool): `True` si la pulsera está conectada; `False` si se desconectó.
+        """
         self.conectado = estado
         for act in self.actividades:
             act.set_conectado(estado)
-        if estado:
-            self._iniciar_registro_si_procede()
-        else:
-            self._cerrar_registro_si_procede()
+        if not estado:
+            self._on_actividad_detenida()
 
     def actualizar_cursor(self):
-        """Alimenta el registrador clínico y reenvía la telemetría a la actividad visible."""
+        """
+        Alimenta el registrador clínico con la muestra inercial (~50 Hz) si hay un
+        ejercicio en marcha y reenvía la telemetría a la actividad visible en pantalla.
+        """
         if self.conectado and self.actividad_actual:
             if self.registrador and self.registrador.sesion_activa:
                 self.registrador.registrar_muestra(self.cinematica)
             self.actividad_actual.actualizar_cursor()
 
     def on_tecla(self, tecla: str) -> bool:
-        """Reenvía el evento de teclado a la actividad visible en pantalla."""
+        """
+        Reenvía el evento de teclado a la actividad visible en pantalla.
+
+        Args:
+            tecla (str): Nombre de la tecla pulsada.
+
+        Returns:
+            bool: `True` si la actividad consumió la tecla; `False` si debe propagarse.
+        """
         if self.conectado and self.actividad_actual:
             return self.actividad_actual.on_tecla(tecla)
         return False
-

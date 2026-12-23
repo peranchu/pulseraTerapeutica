@@ -3,10 +3,10 @@ core/perfiles.py
 ----------------
 Gestor de persistencia de perfiles clínicos individuales (`GestorPerfiles`).
 
-Permite guardar, cargar, listar y eliminar la calibración cinemática personalizada
-de cada paciente (muñeca activa, topes angulares en los cuatro sentidos, modo de
-ejes 1D/2D, zona muerta, suavizado y patrón háptico) en archivos JSON dentro del
-directorio persistente del usuario (`DIR_DATOS_USUARIO / "perfiles"`).
+Guarda y restaura dinámicamente todos los parámetros de configuración de
+`ProcesadorCinematico` (topes angulares, muñeca, modo de ejes, zona muerta,
+suavizado y efecto háptico) en archivos JSON dentro del directorio persistente
+del usuario (`DIR_DATOS_USUARIO / "perfiles"`).
 """
 
 import json
@@ -17,6 +17,15 @@ from config import DIR_DATOS_USUARIO
 #: Subdirectorio persistente donde se almacenan los archivos JSON de calibración por paciente.
 CARPETA_PERFILES: str = str(DIR_DATOS_USUARIO / "perfiles")
 
+#: Atributos de estado instantáneo en tiempo real que NO deben guardarse en el perfil.
+_ATRIBUTOS_VOLATILES = {
+    "pitch", "roll", "yaw",
+    "pitch_rel", "roll_rel",
+    "pitch_offset", "roll_offset",
+    "norm_x", "norm_y",
+    "vel_x", "vel_y",
+    "ultimo_tiempo",
+}
 
 class GestorPerfiles:
     """Administra las operaciones CRUD de perfiles de calibración en disco."""
@@ -28,11 +37,8 @@ class GestorPerfiles:
 
     @staticmethod
     def _sanitizar_nombre(nombre: str) -> str:
-        """
-        Limpia el nombre del paciente para generar un nombre de archivo válido y seguro
-        en cualquier sistema operativo, conservando letras, números, espacios, guiones y tildes.
-        """
-        limpio = re.sub(r'[\\/*?:"<>|]', "", nombre.strip())
+        """Limpia el nombre del paciente para generar un nombre de archivo válido."""
+        limpio = re.sub(r'[\\/*?:"<>|]', "", str(nombre or "").strip())
         return limpio or "Paciente"
 
     @classmethod
@@ -43,12 +49,7 @@ class GestorPerfiles:
 
     @classmethod
     def listar(cls) -> list[str]:
-        """
-        Devuelve la lista ordenada alfabéticamente de los nombres de perfiles guardados.
-
-        Returns:
-            list[str]: Nombres de pacientes disponibles (sin la extensión `.json`).
-        """
+        """Devuelve la lista ordenada alfabéticamente de los perfiles guardados."""
         cls._asegurar_directorio()
         perfiles = [
             os.path.splitext(f)[0]
@@ -58,53 +59,42 @@ class GestorPerfiles:
         return sorted(perfiles, key=str.lower)
 
     @classmethod
-    def guardar(cls, nombre: str, cinematica) -> bool:
+    def guardar(cls, nombre: str, cinematica) -> str | None:
         """
-        Serializa a JSON los parámetros de calibración actuales de `cinematica` bajo `nombre`.
-
-        Args:
-            nombre (str): Identificador o nombre del paciente.
-            cinematica (ProcesadorCinematico): Instancia con la configuración actual.
+        Serializa a JSON todos los parámetros de configuración actuales de `cinematica`.
 
         Returns:
-            bool: `True` si el perfil se guardó correctamente en disco.
+            str | None: Nombre sanitizado del perfil guardado, o `None` si hubo error.
         """
-        if not nombre or not nombre.strip():
-            return False
+        if not nombre or not str(nombre).strip():
+            return None
 
-        datos = {
-            "nombre": cls._sanitizar_nombre(nombre),
-            "muneca": getattr(cinematica, "muneca", "DERECHA"),
-            "modo_ejes": getattr(cinematica, "modo_ejes", "2D"),
-            "max_arriba": getattr(cinematica, "max_arriba", 30.0),
-            "max_abajo": getattr(cinematica, "max_abajo", 30.0),
-            "max_izquierda": getattr(cinematica, "max_izquierda", 30.0),
-            "max_derecha": getattr(cinematica, "max_derecha", 30.0),
-            "zona_muerta": getattr(cinematica, "zona_muerta", 0.08),
-            "suavizado": getattr(cinematica, "suavizado", 0.25),
-            "efecto_haptico": getattr(cinematica, "efecto_haptico", 1),
-        }
+        nombre_limpio = cls._sanitizar_nombre(nombre)
+        datos: dict = {"nombre": nombre_limpio}
+
+        # Extraer dinámicamente todos los parámetros de configuración de `cinematica`
+        for clave, valor in vars(cinematica).items():
+            if clave.startswith("_") or clave in _ATRIBUTOS_VOLATILES:
+                continue
+            if isinstance(valor, (int, float, str, bool)):
+                datos[clave] = valor
 
         try:
-            ruta = cls._ruta_archivo(nombre)
+            ruta = cls._ruta_archivo(nombre_limpio)
             with open(ruta, "w", encoding="utf-8") as f:
                 json.dump(datos, f, indent=2, ensure_ascii=False)
-            return True
+            return nombre_limpio
         except Exception as err:
             print(f"[ERROR PERFILES] No se pudo guardar '{nombre}': {err}")
-            return False
+            return None
 
     @classmethod
     def cargar(cls, nombre: str, cinematica) -> bool:
         """
-        Lee el perfil JSON de `nombre` y aplica sus valores sobre `cinematica`.
-
-        Args:
-            nombre (str): Nombre del perfil a cargar.
-            cinematica (ProcesadorCinematico): Instancia destino que recibirá los parámetros.
+        Lee el perfil JSON de `nombre` y restaura todos sus parámetros en `cinematica`.
 
         Returns:
-            bool: `True` si el archivo existía y se aplicó sin errores.
+            bool: `True` si el perfil se cargó correctamente.
         """
         ruta = cls._ruta_archivo(nombre)
         if not os.path.exists(ruta):
@@ -114,24 +104,19 @@ class GestorPerfiles:
             with open(ruta, "r", encoding="utf-8") as f:
                 datos = json.load(f)
 
-            if hasattr(cinematica, "muneca"):
-                cinematica.muneca = datos.get("muneca", cinematica.muneca)
-            if hasattr(cinematica, "modo_ejes"):
-                cinematica.modo_ejes = datos.get("modo_ejes", cinematica.modo_ejes)
-            if hasattr(cinematica, "max_arriba"):
-                cinematica.max_arriba = float(datos.get("max_arriba", cinematica.max_arriba))
-            if hasattr(cinematica, "max_abajo"):
-                cinematica.max_abajo = float(datos.get("max_abajo", cinematica.max_abajo))
-            if hasattr(cinematica, "max_izquierda"):
-                cinematica.max_izquierda = float(datos.get("max_izquierda", cinematica.max_izquierda))
-            if hasattr(cinematica, "max_derecha"):
-                cinematica.max_derecha = float(datos.get("max_derecha", cinematica.max_derecha))
-            if hasattr(cinematica, "zona_muerta"):
-                cinematica.zona_muerta = float(datos.get("zona_muerta", cinematica.zona_muerta))
-            if hasattr(cinematica, "suavizado"):
-                cinematica.suavizado = float(datos.get("suavizado", cinematica.suavizado))
-            if hasattr(cinematica, "efecto_haptico"):
-                cinematica.efecto_haptico = int(datos.get("efecto_haptico", cinematica.efecto_haptico))
+            for clave, valor in datos.items():
+                if clave == "nombre" or clave in _ATRIBUTOS_VOLATILES:
+                    continue
+                if hasattr(cinematica, clave):
+                    attr_actual = getattr(cinematica, clave)
+                    if isinstance(attr_actual, bool):
+                        setattr(cinematica, clave, bool(valor))
+                    elif isinstance(attr_actual, int):
+                        setattr(cinematica, clave, int(round(float(valor))))
+                    elif isinstance(attr_actual, float):
+                        setattr(cinematica, clave, float(valor))
+                    else:
+                        setattr(cinematica, clave, valor)
             return True
         except Exception as err:
             print(f"[ERROR PERFILES] No se pudo cargar '{nombre}': {err}")
@@ -139,15 +124,7 @@ class GestorPerfiles:
 
     @classmethod
     def eliminar(cls, nombre: str) -> bool:
-        """
-        Elimina permanentemente el archivo JSON asociado al perfil `nombre`.
-
-        Args:
-            nombre (str): Nombre del perfil a borrar.
-
-        Returns:
-            bool: `True` si el archivo existía y fue eliminado.
-        """
+        """Elimina permanentemente el archivo JSON asociado al perfil `nombre`."""
         ruta = cls._ruta_archivo(nombre)
         if os.path.exists(ruta):
             try:
