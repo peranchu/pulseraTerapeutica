@@ -11,7 +11,16 @@ clínico automático de sesiones y coordina la navegación entre las vistas prin
 
 import asyncio
 import atexit
+import ctypes
+import os
+import sys
 import flet as ft
+
+def resolver_ruta_recurso(ruta_relativa: str) -> str:
+    """Devuelve la ruta absoluta del recurso tanto en desarrollo como dentro del .exe."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, ruta_relativa)
+
 
 from core.ble_manager import GestorBLE
 from core.cinematica import ProcesadorCinematico
@@ -35,6 +44,7 @@ def main(page: ft.Page):
         page (ft.Page): Instancia de ventana principal proporcionada por Flet.
     """
     page.title = "Pulsera Musicoterapia"
+    page.window.icon = resolver_ruta_recurso("icon.ico")
     page.theme_mode = ft.ThemeMode.DARK
     page.bgcolor = BG_APP
     page.padding = 12
@@ -195,4 +205,8 @@ def main(page: ft.Page):
 
 
 if __name__ == "__main__":
+    if sys.platform == "win32":
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "pulsera.musicoterapia.app.1.0"
+        )
     ft.run(main)

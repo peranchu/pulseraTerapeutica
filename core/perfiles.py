@@ -1,69 +1,158 @@
+"""
+core/perfiles.py
+----------------
+Gestor de persistencia de perfiles clínicos individuales (`GestorPerfiles`).
+
+Permite guardar, cargar, listar y eliminar la calibración cinemática personalizada
+de cada paciente (muñeca activa, topes angulares en los cuatro sentidos, modo de
+ejes 1D/2D, zona muerta, suavizado y patrón háptico) en archivos JSON dentro del
+directorio persistente del usuario (`DIR_DATOS_USUARIO / "perfiles"`).
+"""
+
 import json
 import os
+import re
+from config import DIR_DATOS_USUARIO
 
-CARPETA_PERFILES = "perfiles_pacientes"
+#: Subdirectorio persistente donde se almacenan los archivos JSON de calibración por paciente.
+CARPETA_PERFILES: str = str(DIR_DATOS_USUARIO / "perfiles")
+
 
 class GestorPerfiles:
+    """Administra las operaciones CRUD de perfiles de calibración en disco."""
+
     @staticmethod
-    def guardar(nombre_paciente: str, cinematica) -> str:
+    def _asegurar_directorio():
+        """Crea el subdirectorio `perfiles/` si todavía no existe."""
         os.makedirs(CARPETA_PERFILES, exist_ok=True)
-        nombre_limpio = "".join(c for c in nombre_paciente if c.isalnum() or c in (" ", "_", "-")).strip()
-        if not nombre_limpio:
-            nombre_limpio = "Paciente_Sin_Nombre"
-
-        ruta = os.path.join(CARPETA_PERFILES, f"{nombre_limpio}.json")
-        datos = {
-            "paciente": nombre_limpio,
-            "tope_arriba": round(cinematica.tope_arriba, 2),
-            "tope_abajo": round(cinematica.tope_abajo, 2),
-            "tope_derecha": round(cinematica.tope_derecha, 2),
-            "tope_izquierda": round(cinematica.tope_izquierda, 2),
-            "zona_muerta": round(cinematica.zona_muerta, 3),
-            "suavizado": round(cinematica.suavizado, 3),
-            "inv_vertical": cinematica.inv_vertical,
-            "inv_horizontal": cinematica.inv_horizontal,
-            "modo_ejes": cinematica.modo_ejes,
-            "efecto_haptico": int(cinematica.efecto_haptico),
-            "muneca": str(getattr(cinematica, "muneca", "DERECHA")),
-        }
-        with open(ruta, "w", encoding="utf-8") as f:
-            json.dump(datos, f, indent=4, ensure_ascii=False)
-        return nombre_limpio
 
     @staticmethod
-    def cargar(nombre_paciente: str, cinematica) -> bool:
-        ruta = os.path.join(CARPETA_PERFILES, f"{nombre_paciente}.json")
+    def _sanitizar_nombre(nombre: str) -> str:
+        """
+        Limpia el nombre del paciente para generar un nombre de archivo válido y seguro
+        en cualquier sistema operativo, conservando letras, números, espacios, guiones y tildes.
+        """
+        limpio = re.sub(r'[\\/*?:"<>|]', "", nombre.strip())
+        return limpio or "Paciente"
+
+    @classmethod
+    def _ruta_archivo(cls, nombre: str) -> str:
+        """Construye la ruta absoluta al archivo `.json` correspondiente al paciente."""
+        cls._asegurar_directorio()
+        return os.path.join(CARPETA_PERFILES, f"{cls._sanitizar_nombre(nombre)}.json")
+
+    @classmethod
+    def listar(cls) -> list[str]:
+        """
+        Devuelve la lista ordenada alfabéticamente de los nombres de perfiles guardados.
+
+        Returns:
+            list[str]: Nombres de pacientes disponibles (sin la extensión `.json`).
+        """
+        cls._asegurar_directorio()
+        perfiles = [
+            os.path.splitext(f)[0]
+            for f in os.listdir(CARPETA_PERFILES)
+            if f.lower().endswith(".json")
+        ]
+        return sorted(perfiles, key=str.lower)
+
+    @classmethod
+    def guardar(cls, nombre: str, cinematica) -> bool:
+        """
+        Serializa a JSON los parámetros de calibración actuales de `cinematica` bajo `nombre`.
+
+        Args:
+            nombre (str): Identificador o nombre del paciente.
+            cinematica (ProcesadorCinematico): Instancia con la configuración actual.
+
+        Returns:
+            bool: `True` si el perfil se guardó correctamente en disco.
+        """
+        if not nombre or not nombre.strip():
+            return False
+
+        datos = {
+            "nombre": cls._sanitizar_nombre(nombre),
+            "muneca": getattr(cinematica, "muneca", "DERECHA"),
+            "modo_ejes": getattr(cinematica, "modo_ejes", "2D"),
+            "max_arriba": getattr(cinematica, "max_arriba", 30.0),
+            "max_abajo": getattr(cinematica, "max_abajo", 30.0),
+            "max_izquierda": getattr(cinematica, "max_izquierda", 30.0),
+            "max_derecha": getattr(cinematica, "max_derecha", 30.0),
+            "zona_muerta": getattr(cinematica, "zona_muerta", 0.08),
+            "suavizado": getattr(cinematica, "suavizado", 0.25),
+            "efecto_haptico": getattr(cinematica, "efecto_haptico", 1),
+        }
+
+        try:
+            ruta = cls._ruta_archivo(nombre)
+            with open(ruta, "w", encoding="utf-8") as f:
+                json.dump(datos, f, indent=2, ensure_ascii=False)
+            return True
+        except Exception as err:
+            print(f"[ERROR PERFILES] No se pudo guardar '{nombre}': {err}")
+            return False
+
+    @classmethod
+    def cargar(cls, nombre: str, cinematica) -> bool:
+        """
+        Lee el perfil JSON de `nombre` y aplica sus valores sobre `cinematica`.
+
+        Args:
+            nombre (str): Nombre del perfil a cargar.
+            cinematica (ProcesadorCinematico): Instancia destino que recibirá los parámetros.
+
+        Returns:
+            bool: `True` si el archivo existía y se aplicó sin errores.
+        """
+        ruta = cls._ruta_archivo(nombre)
         if not os.path.exists(ruta):
             return False
 
-        with open(ruta, "r", encoding="utf-8") as f:
-            datos = json.load(f)
+        try:
+            with open(ruta, "r", encoding="utf-8") as f:
+                datos = json.load(f)
 
-        cinematica.tope_arriba    = float(datos.get("tope_arriba", 25.0))
-        cinematica.tope_abajo     = float(datos.get("tope_abajo", -25.0))
-        cinematica.tope_derecha   = float(datos.get("tope_derecha", 25.0))
-        cinematica.tope_izquierda = float(datos.get("tope_izquierda", -25.0))
-        cinematica.zona_muerta    = float(datos.get("zona_muerta", 0.08))
-        cinematica.suavizado      = float(datos.get("suavizado", 0.40))
-        cinematica.inv_vertical   = bool(datos.get("inv_vertical", False))
-        cinematica.inv_horizontal = bool(datos.get("inv_horizontal", False))
-        cinematica.modo_ejes      = str(datos.get("modo_ejes", "2D"))
-        cinematica.efecto_haptico = int(datos.get("efecto_haptico", 1))
-        cinematica.muneca = str(datos.get("muneca", "DERECHA"))
-        return True
-
-    @staticmethod
-    def listar() -> list[str]:
-        if not os.path.exists(CARPETA_PERFILES):
-            return []
-        return sorted([f[:-5] for f in os.listdir(CARPETA_PERFILES) if f.endswith(".json")])
-
-    @staticmethod
-    def eliminar(nombre_paciente: str) -> bool:
-        if not nombre_paciente:
-            return False
-        ruta = os.path.join(CARPETA_PERFILES, f"{nombre_paciente}.json")
-        if os.path.exists(ruta):
-            os.remove(ruta)
+            if hasattr(cinematica, "muneca"):
+                cinematica.muneca = datos.get("muneca", cinematica.muneca)
+            if hasattr(cinematica, "modo_ejes"):
+                cinematica.modo_ejes = datos.get("modo_ejes", cinematica.modo_ejes)
+            if hasattr(cinematica, "max_arriba"):
+                cinematica.max_arriba = float(datos.get("max_arriba", cinematica.max_arriba))
+            if hasattr(cinematica, "max_abajo"):
+                cinematica.max_abajo = float(datos.get("max_abajo", cinematica.max_abajo))
+            if hasattr(cinematica, "max_izquierda"):
+                cinematica.max_izquierda = float(datos.get("max_izquierda", cinematica.max_izquierda))
+            if hasattr(cinematica, "max_derecha"):
+                cinematica.max_derecha = float(datos.get("max_derecha", cinematica.max_derecha))
+            if hasattr(cinematica, "zona_muerta"):
+                cinematica.zona_muerta = float(datos.get("zona_muerta", cinematica.zona_muerta))
+            if hasattr(cinematica, "suavizado"):
+                cinematica.suavizado = float(datos.get("suavizado", cinematica.suavizado))
+            if hasattr(cinematica, "efecto_haptico"):
+                cinematica.efecto_haptico = int(datos.get("efecto_haptico", cinematica.efecto_haptico))
             return True
+        except Exception as err:
+            print(f"[ERROR PERFILES] No se pudo cargar '{nombre}': {err}")
+            return False
+
+    @classmethod
+    def eliminar(cls, nombre: str) -> bool:
+        """
+        Elimina permanentemente el archivo JSON asociado al perfil `nombre`.
+
+        Args:
+            nombre (str): Nombre del perfil a borrar.
+
+        Returns:
+            bool: `True` si el archivo existía y fue eliminado.
+        """
+        ruta = cls._ruta_archivo(nombre)
+        if os.path.exists(ruta):
+            try:
+                os.remove(ruta)
+                return True
+            except Exception as err:
+                print(f"[ERROR PERFILES] No se pudo eliminar '{nombre}': {err}")
         return False
